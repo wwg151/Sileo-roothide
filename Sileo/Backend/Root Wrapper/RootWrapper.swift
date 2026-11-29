@@ -121,26 +121,52 @@ final public class MacRootWrapper {
     var pipestderr: [Int32] = [0, 0]
 
     let bufsiz = Int(BUFSIZ)
+    let inheritStdin = fcntl(STDIN_FILENO, F_GETFD) != -1
 
-    pipe(&pipestdout)
-    pipe(&pipestderr)
-
-    guard fcntl(pipestdout[0], F_SETFL, O_NONBLOCK) != -1 else {
-        return (-1, "", "")
+    guard pipe(&pipestdout) == 0 else { return (-1, "", "pipe: \(String(cString: strerror(errno)))") }
+    guard pipe(&pipestderr) == 0 else {
+        let error = String(cString: strerror(errno))
+        pipestdout.forEach { _ = close($0) }
+        return (-1, "", "pipe: \(error)")
     }
-    guard fcntl(pipestderr[0], F_SETFL, O_NONBLOCK) != -1 else {
-        return (-1, "", "")
+    let descriptors = pipestdout + pipestderr
+    var readingPipes = false
+    defer { if !readingPipes { descriptors.forEach { _ = close($0) } } }
+
+    guard descriptors.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) != -1 }),
+          fcntl(pipestdout[0], F_SETFL, O_NONBLOCK) != -1,
+          fcntl(pipestderr[0], F_SETFL, O_NONBLOCK) != -1 else {
+        return (-1, "", "fcntl: \(String(cString: strerror(errno)))")
+    }
+
+    // Concurrent spawns must not inherit another worker's pipe ends, even
+    // during the short interval between pipe() and setting FD_CLOEXEC.
+    var attr: posix_spawnattr_t?
+    guard posix_spawnattr_init(&attr) == 0 else { return (-1, "", "posix_spawnattr_init failed") }
+    defer { posix_spawnattr_destroy(&attr) }
+    guard posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else {
+        return (-1, "", "posix_spawnattr_setflags failed")
     }
 
     var fileActions: posix_spawn_file_actions_t?
-    posix_spawn_file_actions_init(&fileActions)
+    guard posix_spawn_file_actions_init(&fileActions) == 0 else {
+        return (-1, "", "posix_spawn_file_actions_init failed")
+    }
     defer { posix_spawn_file_actions_destroy(&fileActions) }
-    posix_spawn_file_actions_addclose(&fileActions, pipestdout[0])
-    posix_spawn_file_actions_addclose(&fileActions, pipestderr[0])
-    posix_spawn_file_actions_adddup2(&fileActions, pipestdout[1], STDOUT_FILENO)
-    posix_spawn_file_actions_adddup2(&fileActions, pipestderr[1], STDERR_FILENO)
-    posix_spawn_file_actions_addclose(&fileActions, pipestdout[1])
-    posix_spawn_file_actions_addclose(&fileActions, pipestderr[1])
+    if inheritStdin {
+        guard posix_spawn_file_actions_addinherit_np(&fileActions, STDIN_FILENO) == 0 else {
+            return (-1, "", "posix_spawn_file_actions_addinherit_np failed")
+        }
+    }
+    guard posix_spawn_file_actions_adddup2(&fileActions, pipestdout[1], STDOUT_FILENO) == 0,
+          posix_spawn_file_actions_adddup2(&fileActions, pipestderr[1], STDERR_FILENO) == 0 else {
+        return (-1, "", "posix_spawn_file_actions_adddup2 failed")
+    }
+    for descriptor in descriptors where descriptor > STDERR_FILENO {
+        guard posix_spawn_file_actions_addclose(&fileActions, descriptor) == 0 else {
+            return (-1, "", "posix_spawn_file_actions_addclose failed")
+        }
+    }
 
     let argv: [UnsafeMutablePointer<CChar>?] = args.map { $0.withCString(strdup) }
     defer { for case let arg? in argv { free(arg) } }
@@ -151,29 +177,19 @@ final public class MacRootWrapper {
     let env = [ "PATH=/opt/procursus/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin" ]
     let proenv: [UnsafeMutablePointer<CChar>?] = env.map { $0.withCString(strdup) }
     defer { for case let pro? in proenv { free(pro) } }
-    let spawnStatus = posix_spawn(&pid, command, &fileActions, nil, argv + [nil], proenv + [nil])
+    let spawnStatus = posix_spawn(&pid, command, &fileActions, &attr, argv + [nil], proenv + [nil])
     #else
     // Weird problem with a weird workaround
     let env = [ "PATH=\(CommandPath.processSearchPath)", "LANG=C" ] //the output JSON of apt may be localized so that sileo can't parse, here we forece set it to en_US.UTF-8
     let envp: [UnsafeMutablePointer<CChar>?] = env.map { $0.withCString(strdup) }
     defer { for case let env? in envp { free(env) } }
     
-    let spawnStatus: Int32
-    if #available(iOS 13, *) {
-        if root {
-            var attr: posix_spawnattr_t?
-            posix_spawnattr_init(&attr)
-            defer { posix_spawnattr_destroy(&attr) }
-            posix_spawnattr_set_persona_np(&attr, 99, UInt32(POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE))
-            posix_spawnattr_set_persona_uid_np(&attr, 0)
-            posix_spawnattr_set_persona_gid_np(&attr, 0)
-            spawnStatus = posix_spawn(&pid, command, &fileActions, &attr, argv + [nil], envp + [nil])
-        } else {
-            spawnStatus = posix_spawn(&pid, command, &fileActions, nil, argv + [nil], envp + [nil])
-        }
-    } else {
-        spawnStatus = posix_spawn(&pid, command, &fileActions, nil, argv + [nil], envp + [nil])
+    if #available(iOS 13, *), root {
+        posix_spawnattr_set_persona_np(&attr, 99, UInt32(POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE))
+        posix_spawnattr_set_persona_uid_np(&attr, 0)
+        posix_spawnattr_set_persona_gid_np(&attr, 0)
     }
+    let spawnStatus = posix_spawn(&pid, command, &fileActions, &attr, argv + [nil], envp + [nil])
     #endif
     NSLog("SileoLog: spawn \(command) with \(args)")
     if spawnStatus != 0 {
@@ -181,6 +197,7 @@ final public class MacRootWrapper {
         return (Int(spawnStatus), "ITS FAILING HERE", "Error = \(String(cString: strerror(spawnStatus)))\n\(command)")
     }
 
+    readingPipes = true // The read sources below now own the remaining ends.
     close(pipestdout[1])
     close(pipestderr[1])
 

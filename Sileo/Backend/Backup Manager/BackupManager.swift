@@ -565,7 +565,18 @@ final class BackupManager {
                 return
             }
             var failures: [String] = []
-            let total = Double(packages.count)
+            var fractions = [Double](repeating: 0, count: packages.count)
+            var totalProgress = 0.0
+            let state = DispatchQueue(label: "org.coolstar.sileo.backup-state", qos: .userInitiated)
+            let workers = OperationQueue()
+            workers.qualityOfService = .userInitiated
+            #if targetEnvironment(macCatalyst)
+            workers.maxConcurrentOperationCount = 1 // The Mac root daemon uses a shared connection.
+            #else
+            workers.maxConcurrentOperationCount = 3
+            #endif
+            let archiving = String(localizationKey: "Backup_Task_Archiving")
+            let done = String(localizationKey: "Done")
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
@@ -583,97 +594,86 @@ final class BackupManager {
                 }
             }
 
-            for (index, package) in packages.enumerated() {
-                if taskSession?.waitUntilResumed(package.package) == false { continue }
-                if self.isCancelled { break }
-                let detail = "\(index + 1)/\(packages.count)"
-                func report(_ phase: Double) {
-                    taskSession?.waitUntilResumed(package.package)
-                    taskSession?.update(package.package, fraction: phase, detail: String(localizationKey: "Backup_Task_Archiving"))
-                    let value = (Double(index) + phase) / total
-                    DispatchQueue.main.sync {
-                        progress(value, package.name, detail)
-                    }
-                }
-                report(0)
-                if taskSession?.removedIDs.contains(package.package) == true { continue }
-                // A cached copy is done in a moment; a repack reports its own
-                // phases, and the pause keeps each step on screen.
-                Thread.sleep(forTimeInterval: 0.05)
-                var entry = ManifestEntry(
-                    package: package.package,
-                    name: package.name,
-                    version: package.version,
-                    architecture: package.architecture,
-                    repo: nil,
-                    deb: nil
-                )
-
-                // Kept locally, always: the installed build may be newer than
-                // anything a source offers, so nothing is fetched again on
-                // restore. apt's own copy first, a repack when it is gone.
-                let fileName = [
-                    package.package,
-                    BackupManager.safeName(package.version),
-                    BackupManager.safeName(package.architecture ?? "all")
-                ].joined(separator: "_") + ".deb"
-                let destination = directory.appendingPathComponent(fileName)
-
-                if BackupManager.copyCachedPackage(package: package, to: destination) {
-                    entry.deb = fileName
-                    entries.append(entry)
-                    report(1)
-                    if taskSession?.removedIDs.contains(package.package) == true {
-                        entries.removeLast()
-                        continue
-                    }
-                    if let error = writeManifest() {
-                        entries.removeLast()
-                        try? fileManager.removeItem(at: destination)
-                        taskSession?.update(package.package, fraction: 0.99, detail: error.localizedDescription, outcome: false)
-                        failures.append("\(package.name) (\(package.package)): \(error.localizedDescription)")
-                        NSLog("SileoLog: backup manifest failed \(package.package): \(error)")
-                    } else {
-                        taskSession?.update(package.package, fraction: 1, detail: String(localizationKey: "Done"), outcome: true)
-                    }
-                    continue
-                }
-
-                do {
-                    _ = try PackageRepacker.repack(package: package, to: destination, shouldContinue: {
-                        taskSession?.removedIDs.contains(package.package) != true && !self.isCancelled
-                    }) { phase in
-                        report(phase)
-                    }
-                    if taskSession?.removedIDs.contains(package.package) == true { continue }
-                    entry.deb = fileName
-                    entries.append(entry)
-                    if let error = writeManifest() {
-                        entries.removeLast()
-                        try? fileManager.removeItem(at: destination)
-                        taskSession?.update(package.package, fraction: 0.99, detail: error.localizedDescription, outcome: false)
-                        failures.append("\(package.name) (\(package.package)): \(error.localizedDescription)")
-                        NSLog("SileoLog: backup manifest failed \(package.package): \(error)")
-                    } else {
-                        taskSession?.update(package.package, fraction: 1, detail: String(localizationKey: "Done"), outcome: true)
-                    }
-                } catch {
-                    if taskSession?.removedIDs.contains(package.package) == true { continue }
-                    taskSession?.update(package.package, fraction: 0, detail: error.localizedDescription, outcome: false)
-                    failures.append("\(package.name) (\(package.package)): \(error.localizedDescription)")
-                    NSLog("SileoLog: backup failed \(package.package): \(error)")
-                    try? fileManager.removeItem(at: destination)
+            // Called only on the state queue; aggregate progress never goes
+            // backwards when packages finish in a different order.
+            func publish(_ index: Int, _ package: Package, phase: Double, detail: String, outcome: Bool? = nil) {
+                let fraction = outcome == nil ? max(fractions[index], phase) : 1
+                totalProgress += fraction - fractions[index]
+                fractions[index] = fraction
+                let value = min(1, totalProgress / Double(packages.count))
+                let count = "\(entries.count + failures.count)/\(packages.count)"
+                DispatchQueue.main.async {
+                    taskSession?.update(package.package, fraction: phase, detail: detail, outcome: outcome)
+                    progress(value, package.name, count)
                 }
             }
+
+            func archive(_ index: Int, _ package: Package) {
+                let id = package.package
+                func canContinue() -> Bool {
+                    !self.isCancelled && taskSession?.removedIDs.contains(id) != true
+                }
+                func waitIfPaused() -> Bool {
+                    taskSession?.waitUntilResumed(id) != false && canContinue()
+                }
+                guard waitIfPaused() else { return }
+                state.sync { publish(index, package, phase: 0, detail: archiving) }
+
+                let basename = [id, Self.safeName(package.version), Self.safeName(package.architecture ?? "all")].joined(separator: "_")
+                let token = UUID().uuidString
+                let staging = directory.appendingPathComponent(".backup-\(token).partial")
+                defer { try? fileManager.removeItem(at: staging) }
+
+                do {
+                    // Prefer the original cached .deb; otherwise repack the installed files.
+                    if !Self.copyCachedPackage(package: package, to: staging) {
+                        _ = try PackageRepacker.repack(package: package, to: staging, shouldContinue: canContinue) { phase in
+                            guard waitIfPaused() else { return }
+                            state.sync { publish(index, package, phase: min(phase, 0.99), detail: archiving) }
+                        }
+                    }
+                    guard waitIfPaused() else { return }
+                    try state.sync {
+                        guard canContinue() else { return }
+                        var destination = directory.appendingPathComponent(basename + ".deb")
+                        if fileManager.fileExists(atPath: destination.path) {
+                            // Keep an earlier archive intact if the new manifest write fails.
+                            destination = directory.appendingPathComponent("\(basename)_\(token).deb")
+                        }
+                        try fileManager.moveItem(at: staging, to: destination)
+                        entries.append(ManifestEntry(package: id, name: package.name, version: package.version,
+                                                     architecture: package.architecture, repo: nil, deb: destination.lastPathComponent))
+                        if let error = writeManifest() {
+                            entries.removeLast()
+                            try? fileManager.removeItem(at: destination)
+                            throw error
+                        }
+                        publish(index, package, phase: 1, detail: done, outcome: true)
+                    }
+                } catch {
+                    state.sync {
+                        guard canContinue() else { return }
+                        failures.append("\(package.name) (\(id)): \(error.localizedDescription)")
+                        publish(index, package, phase: 0, detail: error.localizedDescription, outcome: false)
+                    }
+                    NSLog("SileoLog: backup failed \(id): \(error)")
+                }
+            }
+
+            for (index, package) in packages.enumerated() {
+                workers.addOperation { archive(index, package) }
+            }
+            workers.waitUntilAllOperationsAreFinished()
+            let (savedCount, failedPackages) = state.sync { (entries.count, failures) }
 
             if self.isCancelled {
                 DispatchQueue.main.async { completion(.failure(BackupError.cancelled)) }
                 return
             }
 
-            if !failures.isEmpty {
+            if !failedPackages.isEmpty {
                 let reportURL = folder.url.appendingPathComponent("失败记录.txt")
-                let report = ((try? String(contentsOf: reportURL, encoding: .utf8)) ?? "") + failures.joined(separator: "\n") + "\n"
+                let report = ((try? String(contentsOf: reportURL, encoding: .utf8)) ?? "") + failedPackages.joined(separator: "\n") + "\n"
                 try? report.write(
                     to: reportURL,
                     atomically: true,
@@ -683,7 +683,7 @@ final class BackupManager {
 
             DispatchQueue.main.async {
                 progress(1, "", "")
-                completion(.success((entries.count, failures)))
+                completion(.success((savedCount, failedPackages)))
             }
         }
     }
