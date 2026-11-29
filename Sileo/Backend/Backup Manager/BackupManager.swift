@@ -573,7 +573,7 @@ final class BackupManager {
             #if targetEnvironment(macCatalyst)
             workers.maxConcurrentOperationCount = 1 // The Mac root daemon uses a shared connection.
             #else
-            workers.maxConcurrentOperationCount = 3
+            workers.maxConcurrentOperationCount = 5
             #endif
             let archiving = String(localizationKey: "Backup_Task_Archiving")
             let done = String(localizationKey: "Done")
