@@ -2,7 +2,7 @@ import Foundation
 import NaturalLanguage
 import os
 
-/// Only native depiction text fragments go to the selected engine. Markup,
+/// Only native depiction text fragments go to Apple system translation. Markup,
 /// code, link destinations and the original repository data stay untouched.
 enum DepictionTranslation {
     static let settingKey = "AutoTranslateDepictions"
@@ -21,21 +21,9 @@ enum DepictionTranslation {
         }
     }
 
-    enum OutputSource: Equatable {
-        case ai, system
-
-        var completionTitle: String {
-            switch self {
-            case .ai: return String(localizationKey: "Depiction_Translation_Finished_AI")
-            case .system: return String(localizationKey: "Depiction_Translation_Finished_System")
-            }
-        }
-    }
-
     struct Result {
         let translated: [String: Any]
         let compared: [String: Any]
-        let outputSource: OutputSource
         let incomplete: Bool
     }
     private static let cache: NSCache<NSString, NSString> = {
@@ -65,7 +53,6 @@ enum DepictionTranslation {
     }
 
     static func verify(_ completion: @escaping (Bool) -> Void) {
-        if DepictionAIProvider.selection != nil { completion(true); return }
         availablePairs { pairs in
             completion(pairs?.contains(where: { $0.count == 2 && score($0[1], defaultTarget) > 0 }) == true)
         }
@@ -166,19 +153,18 @@ enum DepictionTranslation {
         }
     }
 
-    /// Keep original prose for failed fragments; never switch engines mid-page.
+    /// Keep original prose for failed fragments when system translation is unavailable.
     /// Stop submitting work when the request is no longer current. Hand translated
     /// text back through `progress` after processing a tab, without waiting for the
     /// rest of the page or subsequent retries.
     static func translate(_ depiction: [String: Any], source: String?, target: String,
-                          systemOnly: Bool, work: Work, isCurrent pageIsCurrent: @escaping () -> Bool,
+                          work: Work, isCurrent pageIsCurrent: @escaping () -> Bool,
                           progress: ((Result) -> Void)? = nil, completion: @escaping (Result?, Bool) -> Void) {
         let isCurrent = { [weak work] in work?.cancelled == false && pageIsCurrent() }
         let register: (Int, (() -> Void)?) -> Void = { [weak work] key, cancel in
             if let work = work { work.register(key, cancel) } else { cancel?() }
         }
-        let ai = systemOnly ? nil : DepictionAIProvider.selection
-        guard isCurrent(), ai != nil || SileoSystemTranslationAvailable() else { completion(nil, true); return }
+        guard isCurrent(), SileoSystemTranslationAvailable() else { completion(nil, true); return }
         var seen = Set<String>()
         var fragments = [String]()
         var fragmentGroup = [Int]()
@@ -214,7 +200,7 @@ enum DepictionTranslation {
         let pageLanguage = source == nil ? detect(fragments.prefix(24).joined(separator: "\n")) : nil
         var hasUnknownSource = false
         for (index, text) in fragments.enumerated() {
-            let detected = source ?? detect(text) ?? pageLanguage ?? (ai != nil ? "auto" : nil)
+            let detected = source ?? detect(text) ?? pageLanguage
             guard let detected = detected else { hasUnknownSource = true; continue }
             guard !matchesLanguage(detected, target) else { continue }
             // Do not use an English page-wide fallback to translate existing Chinese.
@@ -241,10 +227,9 @@ enum DepictionTranslation {
                     case .html: return escapeHTML(answer)
                     }
                 }
-                let source: OutputSource = ai == nil ? .system : .ai
                 return Result(translated: rewrite(depiction, replace: replace),
                               compared: rewrite(depiction, compared: true, replace: replace),
-                              outputSource: source, incomplete: incomplete)
+                              incomplete: incomplete)
             }
             func finish() {
                 guard !translations.isEmpty else { completion(nil, incomplete); return }
@@ -253,15 +238,12 @@ enum DepictionTranslation {
             // A paragraph the engine leaves empty is asked for again at the end,
             // when the session has warmed up: that is where most of the stray
             // untranslated lines on a long page come from.
-            var queue = [Int]()
+            var queue = Array(pieces.indices)
             var position = 0
             var missed = [Int]()
             var retried = false
             var handedBack = -1
             var lastIndex = -1
-            func aiCacheKey(_ piece: Piece, _ selection: DepictionAIProvider.Selection) -> NSString {
-                ("ai:\(selection.cacheID)\n\(piece.source)>\(target)\n\(piece.text)") as NSString
-            }
             func carryOn() {
                 guard isCurrent() else { return }
                 guard position < queue.count else {
@@ -336,120 +318,7 @@ enum DepictionTranslation {
                 }
                 request(false)
             }
-            guard let ai = ai else {
-                queue = Array(pieces.indices)
-                carryOn()
-                return
-            }
-            var pending = [Int]()
-            for index in pieces.indices {
-                let piece = pieces[index]
-                if let answer = cache.object(forKey: aiCacheKey(piece, ai)) {
-                    translations[piece.text] = answer as String
-                } else {
-                    pending.append(index)
-                }
-            }
-            func batches(_ indices: [Int], limit: Int, sizeLimit: Int) -> [[Int]] {
-                var result = [[Int]]()
-                var batch = [Int]()
-                var size = 0
-                for index in indices {
-                    let length = pieces[index].text.utf16.count
-                    if let first = batch.first,
-                       batch.count >= limit || size + length > sizeLimit ||
-                        pieceGroup[first] != pieceGroup[index] || pieces[first].source != pieces[index].source {
-                        result.append(batch)
-                        batch = []
-                        size = 0
-                    }
-                    batch.append(index)
-                    size += length
-                }
-                if !batch.isEmpty { result.append(batch) }
-                return result
-            }
-
-            let firstPass = batches(pending, limit: 12, sizeLimit: 5000)
-            var remainingByGroup = Dictionary(grouping: pending, by: { pieceGroup[$0] }).mapValues { $0.count }
-            var showedAIProgress = false
-            func showAIProgress() {
-                guard let progress = progress, !showedAIProgress, !translations.isEmpty else { return }
-                showedAIProgress = true
-                progress(buildResult())
-            }
-            if remainingByGroup[pieceGroup[0]] == nil { showAIProgress() }
-
-            func runAIPass(_ work: [[Int]], retry: Bool, completion: @escaping ([[Int]]) -> Void) {
-                guard isCurrent() else { return }
-                guard !work.isEmpty else { completion([]); return }
-                // Give every batch a chance; a slow batch or consecutive failures must not skip later text.
-                // Limit concurrency instead of letting every tab burst requests at once.
-                var next = 0
-                var inFlight = 0
-                var misses = [[Int]](repeating: [], count: work.count)
-                func pump() {
-                    guard isCurrent() else { return }
-                    while inFlight < 3, next < work.count {
-                        let slot = next
-                        let batch = work[slot]
-                        next += 1
-                        inFlight += 1
-                        DepictionAIProvider.translate(batch.map { pieces[$0].text }, source: pieces[batch[0]].source,
-                                                       target: target, using: ai, isCurrent: isCurrent,
-                                                       register: { register(slot, $0) }) { result in
-                            guard isCurrent() else { return }
-                            var reason: String?
-                            switch result {
-                            case .success(let answers):
-                                for (offset, index) in batch.enumerated() {
-                                    let piece = pieces[index]
-                                    guard let answer = answers[offset]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                          !answer.isEmpty else {
-                                        misses[slot].append(index)
-                                        continue
-                                    }
-                                    translations[piece.text] = answer
-                                    cache.setObject(answer as NSString, forKey: aiCacheKey(piece, ai))
-                                }
-                                if !misses[slot].isEmpty { reason = "missingTranslations" }
-                            case .failure(let error):
-                                reason = error.rawValue
-                                misses[slot] = batch
-                            }
-                            if let reason = reason {
-                                let line = "AI translation pass=\(retry ? 2 : 1) batch=\(slot + 1) reason=\(reason) missing=\(misses[slot].count)/\(batch.count)"
-                                log.notice("\(line, privacy: .public)")
-                            }
-                            if !retry {
-                                let group = pieceGroup[batch[0]]
-                                remainingByGroup[group, default: 0] -= batch.count
-                                if remainingByGroup[group] == 0,
-                                   pieces.indices.contains(where: { pieceGroup[$0] == group && translations[pieces[$0].text] != nil }) {
-                                    showAIProgress()
-                                }
-                            }
-                            inFlight -= 1
-                            if next == work.count, inFlight == 0 {
-                                completion(misses)
-                            } else {
-                                pump()
-                            }
-                        }
-                    }
-                }
-                pump()
-            }
-            runAIPass(firstPass, retry: false) { misses in
-                let retryWork = misses.enumerated().flatMap { entry -> [[Int]] in
-                    let (slot, missing) = entry
-                    return batches(missing, limit: min(4, (firstPass[slot].count + 1) / 2), sizeLimit: 1800)
-                }
-                runAIPass(retryWork, retry: true) { remaining in
-                    incomplete = incomplete || remaining.contains { !$0.isEmpty }
-                    finish()
-                }
-            }
+            carryOn()
         }
         run()
     }

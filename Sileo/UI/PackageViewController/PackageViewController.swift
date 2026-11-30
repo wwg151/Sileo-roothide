@@ -62,7 +62,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     private var shareButton: UIButton?
 
     private var navBarShareButtonItem: UIBarButtonItem?
-    private var aiSelectionCacheID: String?
     private var navBarDownloadButtonItem: UIBarButtonItem?
 
     private var depictionView: DepictionBaseView?
@@ -79,8 +78,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     private var translationTarget = DepictionTranslation.defaultTarget
     private var translationResult: DepictionTranslation.Result?
     private var hasPageTranslationConsent = false
-    // A page requested with the system translation gesture stays on Apple's engine.
-    private var usesSystemPageTranslation = false
     private struct TranslationPageIdentity: Equatable {
         let identifier: String
         let version: String
@@ -89,7 +86,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     }
     private var translationPageIdentity: TranslationPageIdentity?
     private enum TranslationStatus: Equatable {
-        case translating, done(DepictionTranslation.OutputSource), failed
+        case translating, done, failed
     }
     private var translationStatus: TranslationStatus? {
         didSet {
@@ -97,7 +94,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
             translationStatusLabel.text = translationStatus.map {
                 switch $0 {
                 case .translating: return String(localizationKey: "Depiction_Translation_Progress")
-                case .done(let source): return source.completionTitle
+                case .done: return String(localizationKey: "Depiction_Translation_Finished_System")
                 case .failed: return String(localizationKey: "Depiction_Translation_Failed_Inline")
                 }
             }
@@ -208,25 +205,10 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     @objc private func translationSettingChanged() {
         translationModeOverride = nil
         hasPageTranslationConsent = false
-        usesSystemPageTranslation = false
         invalidateTranslation()
         refreshDepictionTranslation()
     }
 
-    @objc private func aiTranslationSelectionChanged() {
-        let cacheID = DepictionAIProvider.selection?.activationID
-        guard cacheID != aiSelectionCacheID else { return }
-        aiSelectionCacheID = cacheID
-        guard !usesSystemPageTranslation else { return }
-        // A manual request is for the engine that was selected when it started.
-        // Configuring another engine must not start a new request with auto off.
-        if !DepictionTranslation.isEnabled {
-            hasPageTranslationConsent = false
-            translationModeOverride = nil
-        }
-        invalidateTranslation()
-        refreshDepictionTranslation()
-    }
 
     private func cancelTranslationRequest() {
         translationID = UUID()
@@ -263,7 +245,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
               let originalDepiction = originalDepiction else { return }
         if let result = translationResult {
             if renderedTranslationMode != mode { drawTranslation() }
-            if translationStatus == nil { translationStatus = result.incomplete ? .failed : .done(result.outputSource) }
+            if translationStatus == nil { translationStatus = result.incomplete ? .failed : .done }
             return
         }
         guard !hasAttemptedTranslation else { return }
@@ -274,7 +256,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
         let work = DepictionTranslation.Work()
         translationWork = work
         DepictionTranslation.translate(originalDepiction, source: translationSource, target: translationTarget,
-                                       systemOnly: usesSystemPageTranslation, work: work, isCurrent: { [weak self] in
+                                       work: work, isCurrent: { [weak self] in
             guard let self = self else { return false }
             return self.translationID == token && self.canTranslateDepiction &&
                 (DepictionTranslation.isEnabled || self.hasPageTranslationConsent)
@@ -290,7 +272,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
             guard let self = self, self.translationID == token, self.canTranslateDepiction else { return }
             self.translationWork = nil
             self.translationResult = result
-            self.translationStatus = incomplete ? .failed : result.map { .done($0.outputSource) }
+            self.translationStatus = incomplete ? .failed : result.map { _ in .done }
             if result != nil {
                 // A tab may already be on screen from a partial pass; the finished
                 // text replaces it even though the mode has not changed.
@@ -389,11 +371,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
         let navBarShareButtonItem = UIBarButtonItem(customView: shareButton)
         self.navBarShareButtonItem = navBarShareButtonItem
 
-        if #available(iOS 15.0, *), DepictionTranslation.supportedPlatform {
-            aiSelectionCacheID = DepictionAIProvider.selection?.activationID
-            NotificationCenter.default.addObserver(self, selector: #selector(aiTranslationSelectionChanged),
-                                                   name: DepictionAIProvider.selectionChangedNotification, object: nil)
-        }
         self.navigationItem.rightBarButtonItem = navBarShareButtonItem
 
         let packageNavBarIconViewController = UIView(frame: CGRect(origin: .zero, size: CGSize(width: 50, height: 32)))
@@ -487,7 +464,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
         if pageIdentity != translationPageIdentity {
             translationPageIdentity = pageIdentity
             hasPageTranslationConsent = false
-            usesSystemPageTranslation = false
             translationModeOverride = nil
             translationSource = nil
             translationTarget = DepictionTranslation.defaultTarget
@@ -1069,10 +1045,7 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     }
 
     private func startSystemPageTranslation() {
-        let wasUsingAI = !usesSystemPageTranslation && DepictionAIProvider.selection != nil
-        usesSystemPageTranslation = true
         hasPageTranslationConsent = true
-        if wasUsingAI { invalidateTranslation() }
         selectTranslationMode(translationMode == .compared ? .compared : .translated)
     }
 
