@@ -995,17 +995,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
             }
         }
 
-        let wishListText = WishListManager.shared.isPackageInWishList(package.package) ?
-            String(localizationKey: "Package_Wishlist_Remove") : String(localizationKey: "Package_Wishlist_Add")
-        let wishlist = UIAlertAction(title: wishListText, style: .default) { _ in
-            if WishListManager.shared.isPackageInWishList(package.package) {
-                WishListManager.shared.removePackageFromWishList(package.package)
-            } else {
-                _ = WishListManager.shared.addPackageToWishList(package.package)
-            }
-        }
-        sharePopup.addAction(wishlist)
-
         let cancelAction = UIAlertAction(title: String(localizationKey: "Cancel"), style: .cancel, handler: nil)
         sharePopup.addAction(cancelAction)
 
@@ -1184,13 +1173,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
             })
         }
 
-        let wishListText = WishListManager.shared.isPackageInWishList(package.package) ?
-            String(localizationKey: "Package_Wishlist_Remove") : String(localizationKey: "Package_Wishlist_Add")
-        actions.append(SileoActionMenuItem(title: wishListText,
-                                           imageName: "heart") { [weak self] in
-            self?.toggleWishList()
-        })
-
         return actions
     }
 
@@ -1233,15 +1215,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
             if !success {
                 unavailable()
             }
-        }
-    }
-
-    private func toggleWishList() {
-        guard let package = self.package else { return }
-        if WishListManager.shared.isPackageInWishList(package.package) {
-            WishListManager.shared.removePackageFromWishList(package.package)
-        } else {
-            _ = WishListManager.shared.addPackageToWishList(package.package)
         }
     }
 
