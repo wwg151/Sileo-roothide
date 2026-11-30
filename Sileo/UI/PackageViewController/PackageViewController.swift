@@ -1007,13 +1007,57 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
         self.present(sharePopup, animated: true)
     }
 
-    func translationActionItem() -> SileoActionMenuItem? {
-        guard canTranslateDepiction, DepictionTranslation.supportedPlatform, let identity = translationPageIdentity else { return nil }
-        return SileoActionMenuItem(title: String(localizationKey: "Depiction_Translation_Menu"),
-                                   imageName: "character.bubble") { [weak self] in
-            guard let self = self, self.translationPageIdentity == identity else { return }
-            self.presentDepictionTranslationOptions()
+    @available(iOS 13.0, *)
+    func translationMenu() -> UIMenu? {
+        guard #available(iOS 15.0, *), DepictionTranslation.supportedPlatform,
+              canTranslateDepiction, let identity = translationPageIdentity else { return nil }
+        let modes = DepictionTranslation.Mode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == renderedTranslationMode ? .on : .off) { [weak self] _ in
+                guard let self = self, self.translationPageIdentity == identity else { return }
+                self.selectTranslationMode(mode)
+            }
         }
+        let languages = [true, false].map { choosingSource in
+            let title = String(localizationKey: choosingSource ? "Depiction_Translation_Source" : "Depiction_Translation_Target")
+            let choices = UIDeferredMenuElement.uncached { [weak self] complete in
+                guard let self = self, self.translationPageIdentity == identity else { complete([]); return }
+                let source = self.translationSource, target = self.translationTarget
+                DepictionTranslation.languages(choosingSource: choosingSource, source: source, target: target) { [weak self] identifiers in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.translationPageIdentity == identity,
+                              self.canTranslateDepiction, self.translationSource == source,
+                              self.translationTarget == target else { complete([]); return }
+                        let chosen = choosingSource ? source : target
+                        let selected = chosen.flatMap { value in
+                            identifiers.first(where: { $0 == value }) ??
+                                identifiers.first(where: { DepictionTranslation.matchesLanguage($0, value) })
+                        }
+                        func choice(_ id: String?, _ name: String, checked: Bool) -> UIAction {
+                            UIAction(title: name, state: checked ? .on : .off) { [weak self] _ in
+                                guard let self = self, self.translationPageIdentity == identity,
+                                      self.canTranslateDepiction, self.translationSource == source,
+                                      self.translationTarget == target else { return }
+                                self.selectTranslationLanguage(id, choosingSource: choosingSource)
+                            }
+                        }
+                        var rows = identifiers.map { ($0, DepictionTranslation.languageName($0)) }.sorted {
+                            $0.1.localizedStandardCompare($1.1) == .orderedAscending
+                        }.map { choice($0.0, $0.1, checked: $0.0 == selected) }
+                        if choosingSource {
+                            rows.insert(choice(nil, String(localizationKey: "Depiction_Translation_Detect"), checked: chosen == nil), at: 0)
+                        }
+                        if identifiers.isEmpty {
+                            rows.append(UIAction(title: String(localizationKey: "Depiction_Translation_No_Languages"), attributes: .disabled) { _ in })
+                        }
+                        complete(rows)
+                    }
+                }
+            }
+            return UIMenu(title: title, children: [choices])
+        }
+        let modeGroup = UIMenu(title: "", options: .displayInline, children: modes)
+        return UIMenu(title: String(localizationKey: "Depiction_Translation_Menu"),
+                      image: UIImage(systemName: "character.bubble"), children: [modeGroup] + languages)
     }
 
     func pageTranslationAction() -> () -> Bool {
@@ -1036,71 +1080,6 @@ class PackageViewController: SileoViewController, PackageQueueButtonDataProvider
     private func startSystemPageTranslation() {
         hasPageTranslationConsent = true
         selectTranslationMode(translationMode == .compared ? .compared : .translated)
-    }
-
-    private func presentDepictionTranslationOptions() {
-        guard canTranslateDepiction, presentedViewController == nil, let identity = translationPageIdentity else { return }
-        let panel = SileoPanelViewController(title: String(localizationKey: "Depiction_Translation_Menu"),
-                                             icon: "character.bubble")
-        var rows = DepictionTranslation.Mode.allCases.map { mode in
-            SileoPanelTable.Item(SileoPanelViewController.choiceRow(title: mode.title, detail: nil,
-                                                                   selected: mode == renderedTranslationMode) { [weak self, weak panel] in
-                panel?.close { [weak self] in
-                    guard let self = self, self.translationPageIdentity == identity else { return }
-                    self.selectTranslationMode(mode)
-                }
-            }, height: 52)
-        }
-        for choosingSource in [true, false] {
-            let chosen = choosingSource ? translationSource : translationTarget
-            let title = String(localizationKey: choosingSource ? "Depiction_Translation_Source" : "Depiction_Translation_Target")
-            let detail = chosen.map(DepictionTranslation.languageName) ?? String(localizationKey: "Depiction_Translation_Detect")
-            rows.append(SileoPanelTable.Item(SileoPanelViewController.disclosureRow(title: title, detail: detail) { [weak self, weak panel] in
-                panel?.close { [weak self] in
-                    guard let self = self, self.translationPageIdentity == identity else { return }
-                    self.presentTranslationLanguages(choosingSource: choosingSource, title: title, identity: identity)
-                }
-            }, height: 52))
-        }
-        panel.table.setItems(rows)
-        panel.present(from: self)
-    }
-
-    private func presentTranslationLanguages(choosingSource: Bool, title: String, identity: TranslationPageIdentity) {
-        let chosen = choosingSource ? translationSource : translationTarget
-        DepictionTranslation.languages(choosingSource: choosingSource, source: translationSource,
-                                        target: translationTarget) { [weak self] identifiers in
-            guard let self = self, self.canTranslateDepiction, self.translationPageIdentity == identity,
-                  self.presentedViewController == nil else { return }
-            let panel = SileoPanelViewController(title: title, icon: "character.bubble")
-            let selected = chosen.flatMap { value in
-                identifiers.first(where: { $0 == value }) ??
-                    identifiers.first(where: { DepictionTranslation.matchesLanguage($0, value) })
-            }
-            let sorted = identifiers.map { ($0, DepictionTranslation.languageName($0)) }.sorted {
-                $0.1.localizedStandardCompare($1.1) == .orderedAscending
-            }
-            func row(_ identifier: String?, _ name: String, selected: Bool) -> SileoPanelTable.Item {
-                SileoPanelTable.Item(SileoPanelViewController.choiceRow(title: name, detail: nil,
-                                                                       selected: selected) { [weak self, weak panel] in
-                    panel?.close { [weak self] in
-                        guard let self = self, self.canTranslateDepiction, self.translationPageIdentity == identity else { return }
-                        self.selectTranslationLanguage(identifier, choosingSource: choosingSource)
-                        self.presentDepictionTranslationOptions()
-                    }
-                }, height: 52)
-            }
-            var rows = sorted.map { row($0.0, $0.1, selected: $0.0 == selected) }
-            if identifiers.isEmpty {
-                rows.append(SileoPanelTable.Item(SileoPanelViewController.sectionLabel(
-                    String(localizationKey: "Depiction_Translation_No_Languages")), height: 34))
-            }
-            if choosingSource {
-                rows.insert(row(nil, String(localizationKey: "Depiction_Translation_Detect"), selected: chosen == nil), at: 0)
-            }
-            panel.table.setItems(rows)
-            panel.present(from: self)
-        }
     }
 
     private func selectTranslationMode(_ mode: DepictionTranslation.Mode) {

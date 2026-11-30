@@ -58,42 +58,52 @@ class PackageQueueButton: PackageButton {
                                                name: DownloadManager.lockStateChangeNotification,
                                                object: nil)
         
-        if #available(iOS 13.0, *) {
-            // A long press opens Sileo’s package action card.
+        if #available(iOS 14.0, *) {
+            // UIButton owns both the primary tap menu and the secondary long press.
+        } else if #available(iOS 13.0, *) {
             let delegate = PackageQueueMenuDelegate(button: self)
             contextMenuDelegate = delegate
             addInteraction(UIContextMenuInteraction(delegate: delegate))
+        } else {
+            addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(longPressed(_:))))
         }
     }
 
-    /// The package's actions, in Sileo's own card dropped from the button.
-    fileprivate func presentActionCard() {
-        guard let package = package, !(package.isProvisional ?? false) else { return }
-        guard let host = viewControllerForPresentation ?? hostViewController() else { return }
-        var items = actionItems(for: package)
-        if let details = host as? PackageViewController, let translation = details.translationActionItem() {
-            items.append(translation)
+    @available(iOS 13.0, *)
+    fileprivate func nativeMenuChildren() -> [UIMenuElement] {
+        guard let package = package, !(package.isProvisional ?? false) else { return [] }
+        func action(_ item: MenuItem) -> UIAction {
+            var attributes: UIMenuElement.Attributes = item.destructive ? .destructive : []
+            if !item.enabled { attributes.insert(.disabled) }
+            return UIAction(title: item.title, image: UIImage(systemName: item.image), attributes: attributes) { _ in item.handler() }
         }
-        guard !items.isEmpty else { return }
-        SileoActionMenu.present(header: nil,
-                                items: items,
-                                from: host,
-                                source: self,
-                                sourceFrame: convert(bounds, to: nil))
+        let primary = UIMenu(title: "", options: .displayInline, children: primaryMenuItems(for: package).map(action))
+        let advanced = UIMenu(title: String(localizationKey: "Package_Advanced_Actions"), image: UIImage(systemName: "gearshape"),
+                              children: advancedMenuItems(for: package).map(action))
+        var options: [UIMenuElement] = []
+        if let host = (viewControllerForPresentation as? PackageViewController) ?? (hostViewController() as? PackageViewController),
+           let translation = host.translationMenu() { options.append(translation) }
+        options.append(advanced)
+        return [primary, UIMenu(title: "", options: .displayInline, children: options)]
     }
 
-    fileprivate func actionItems(for package: Package) -> [SileoActionMenuItem] {
-        longPressMenuItems(for: package).map { item in
-            SileoActionMenuItem(title: item.title,
-                                imageName: item.image,
-                                destructive: item.destructive,
-                                enabled: item.enabled,
-                                handler: item.handler)
+    @available(iOS 14.0, *)
+    private func refreshButtonMenu() {
+        guard let package = package, !(package.isProvisional ?? false), isEnabled else {
+            menu = nil
+            showsMenuAsPrimaryAction = false
+            return
         }
+        let contents: UIDeferredMenuElement
+        if #available(iOS 15.0, *) {
+            contents = .uncached { [weak self] complete in complete(self?.nativeMenuChildren() ?? []) }
+        } else {
+            contents = UIDeferredMenuElement { [weak self] complete in complete(self?.nativeMenuChildren() ?? []) }
+        }
+        menu = UIMenu(title: "", children: [contents])
+        showsMenuAsPrimaryAction = installedPackage != nil && !checkQueued(package: package)
     }
 
-    /// The controller to present the card from: the first one up the responder
-    /// chain, or the window's own.
     private func hostViewController() -> UIViewController? {
         var responder: UIResponder? = self
         while let current = responder {
@@ -124,24 +134,34 @@ class PackageQueueButton: PackageButton {
         guard let package = package, !(package.isProvisional ?? false) else {
             return
         }
-        let menu = UIAlertController(title: package.name, message: nil, preferredStyle: .alert)
-        for item in longPressMenuItems(for: package) {
+        let advanced = String(localizationKey: "Package_Advanced_Actions")
+        var items = primaryMenuItems(for: package)
+        items.append((advanced, "gearshape", false, true, { [weak self] in
+            guard let self = self else { return }
+            self.presentLegacyMenu(title: advanced, items: self.advancedMenuItems(for: package))
+        }))
+        presentLegacyMenu(title: package.name, items: items)
+    }
+
+    private func presentLegacyMenu(title: String?, items: [MenuItem]) {
+        let menu = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+        for item in items {
             let action = UIAlertAction(title: item.title, style: item.destructive ? .destructive : .default) { _ in item.handler() }
             action.isEnabled = item.enabled
             menu.addAction(action)
         }
         menu.addAction(UIAlertAction(title: String(localizationKey: "Package_Cancel_Action"), style: .cancel, handler: nil))
-        let tintColor = self.tintColor
-        menu.view.tintColor = tintColor
-        viewControllerForPresentation?.present(menu, animated: true, completion: {
-            menu.view.tintColor = tintColor
-        })
+        presentSheet(menu)
     }
 
     fileprivate typealias MenuItem = (title: String, image: String, destructive: Bool, enabled: Bool, handler: () -> Void)
 
     // Primary actions (install / update / reinstall / downgrade, uninstall) come first and follow the page's selected version
-    fileprivate func longPressMenuItems(for package: Package) -> [MenuItem] {
+    private func longPressMenuItems(for package: Package) -> [MenuItem] {
+        primaryMenuItems(for: package) + advancedMenuItems(for: package)
+    }
+
+    private func primaryMenuItems(for package: Package) -> [MenuItem] {
         var items: [MenuItem] = []
         // a paid package that has not been bought yet can only be acted on once the price button turns into install
         let unlocked = !awaitingPayment(for: package)
@@ -199,6 +219,12 @@ class PackageQueueButton: PackageButton {
 
         items.append((String(localizationKey: "Package_Choose_Version"), "list.bullet", false, unlocked, { self.showVersionPrompt(nil) }))
 
+        return items
+    }
+
+    private func advancedMenuItems(for package: Package) -> [MenuItem] {
+        var items: [MenuItem] = []
+        let unlocked = !awaitingPayment(for: package)
         let holdTarget = PackageListManager.shared.installedPackage(identifier: package.package)
         let holding = holdTarget?.wantInfo == .hold || (holdTarget == nil && DpkgWrapper.isIgnoringUpdates(package: package.package))
         let holdTitle = String(localizationKey: holding ? "Package_Hold_Disable_Action" : "Package_Hold_Enable_Action")
@@ -375,6 +401,7 @@ class PackageQueueButton: PackageButton {
     }
     
     @objc func updateInfo() {
+        defer { if #available(iOS 14.0, *) { refreshButtonMenu() } }
 
 //        NSLog("SileoLog: updateInfo package=\(package?.package)")
         guard let package = package else {
@@ -496,7 +523,7 @@ class PackageQueueButton: PackageButton {
                 
         } else if installedPackage != nil {
             NSLog("SileoLog: \(package.package) commercial=\(package.commercial) purchased=\(paymentInfo?.purchased) price=\(paymentInfo?.price) available=\(paymentInfo?.available)")
-            self.presentActionCard()
+            self.showLongPressMenu()
         } else if package.sourceRepo != nil || package.local_deb != nil {
             self.requestQueuePackage(package: package, queue: .installations)
         } else {
@@ -678,11 +705,10 @@ private final class PackageQueueMenuDelegate: NSObject, UIContextMenuInteraction
             return nil
         }
 
-        // Keep the existing card instead of showing a system preview.
-        DispatchQueue.main.async { [weak button] in
-            button?.presentActionCard()
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak button] _ in
+            guard let button = button else { return nil }
+            return UIMenu(title: "", children: button.nativeMenuChildren())
         }
-        return nil
     }
 }
 

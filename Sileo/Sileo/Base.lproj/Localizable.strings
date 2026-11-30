@@ -379,6 +379,7 @@
 "Package_Choose_Version" = "Select Version";
 "Package_Select_Version" = "Select Version";
 "Package_Download_Deb" = "Download Installer Package";
+"Package_Advanced_Actions" = "Advanced";
 "Package_View_Info" = "View Package Info";
 "Package_Downloading" = "Downloading…";
 
