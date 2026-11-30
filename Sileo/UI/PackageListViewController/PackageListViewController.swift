@@ -171,14 +171,7 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
             backupButton.accessibilityLabel = String(localizationKey: "Backup_Restore")
             backupButton.addTarget(self, action: #selector(self.pressBackupButton(_:)), for: .touchDown)
             if #available(iOS 14.0, *) {
-                let actions = backupMenuItems().map { item in
-                    let attributes: UIMenuElement.Attributes = item.destructive ? .destructive : []
-                    let image = item.imageName.flatMap { UIImage(systemName: $0) }
-                    return UIAction(title: item.title, image: image, attributes: attributes) { [weak self] _ in
-                        self?.requestBackupConsent(then: item.handler)
-                    }
-                }
-                backupButton.menu = UIMenu(title: "", children: actions)
+                backupButton.menu = UIMenu(title: "", children: backupMenuItems().map(backupMenuElement))
                 backupButton.showsMenuAsPrimaryAction = true
             } else {
                 backupButton.addTarget(self, action: #selector(presentBackupMenu(_:)), for: .touchUpInside)
@@ -466,29 +459,47 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
         return true
     }
 
-    /// The actions available in the backup and restore menu.
-    private func backupMenuItems() -> [SileoActionMenuItem] {
-        [
-            SileoActionMenuItem(title: String(localizationKey: "Backup_Task_List"),
-                                imageName: "list.bullet") { [weak self] in self?.showBackupTasks() },
-            SileoActionMenuItem(title: String(localizationKey: "Backup_Packages"),
-                                imageName: "archivebox") { [weak self] in self?.backupAllPackages() },
-            SileoActionMenuItem(title: String(localizationKey: "Backup_Configuration"),
-                                imageName: "gearshape") { [weak self] in self?.backupConfiguration() },
-            SileoActionMenuItem(title: String(localizationKey: "Backup_Sources"),
-                                imageName: "tray.and.arrow.down") { [weak self] in self?.backupSources() },
-            SileoActionMenuItem(title: String(localizationKey: "Restore_All_Packages"),
-                                imageName: "arrow.down.circle") { [weak self] in self?.restoreAllPackages() },
-            SileoActionMenuItem(title: String(localizationKey: "Restore_Configuration"),
-                                imageName: "arrow.clockwise.circle") { [weak self] in self?.restoreConfiguration() },
-            SileoActionMenuItem(title: String(localizationKey: "Restore_Sources"),
-                                imageName: "tray.and.arrow.up") { [weak self] in self?.restoreSources() },
-            SileoActionMenuItem(title: String(localizationKey: "Backup_View"),
-                                imageName: "folder") { [weak self] in self?.openBackupsInFilza() },
-            SileoActionMenuItem(title: String(localizationKey: "Backup_Clear"),
-                                imageName: "trash",
-                                destructive: true) { [weak self] in self?.presentClearBackupsMenu() }
+    private enum BackupEntry {
+        case action(SileoActionMenuItem)
+        case group(String, String, [BackupEntry])
+    }
+
+    private func backupMenuItems() -> [BackupEntry] {
+        func action(_ key: String, _ icon: String, destructive: Bool = false, _ handler: @escaping () -> Void) -> BackupEntry {
+            .action(SileoActionMenuItem(title: String(localizationKey: key), imageName: icon,
+                                        destructive: destructive, handler: handler))
+        }
+        return [
+            action("Backup_Task_List", "list.bullet") { [weak self] in self?.showBackupTasks() },
+            .group("Backup_Menu_Backup", "archivebox", [
+                action("Backup_Packages", "archivebox") { [weak self] in self?.backupAllPackages() },
+                action("Backup_Configuration", "gearshape") { [weak self] in self?.backupConfiguration() },
+                action("Backup_Sources", "tray.and.arrow.down") { [weak self] in self?.backupSources() }
+            ]),
+            .group("Backup_Menu_Restore", "arrow.counterclockwise", [
+                action("Restore_All_Packages", "arrow.down.circle") { [weak self] in self?.restoreAllPackages() },
+                action("Restore_Configuration", "arrow.clockwise.circle") { [weak self] in self?.restoreConfiguration() },
+                action("Restore_Sources", "tray.and.arrow.up") { [weak self] in self?.restoreSources() }
+            ]),
+            .group("Backup_Menu_Manage", "folder", [
+                action("Backup_View", "folder") { [weak self] in self?.openBackupsInFilza() },
+                action("Backup_Clear", "trash", destructive: true) { [weak self] in self?.presentClearBackupsMenu() }
+            ])
         ]
+    }
+
+    @available(iOS 14.0, *)
+    private func backupMenuElement(_ entry: BackupEntry) -> UIMenuElement {
+        switch entry {
+        case let .action(item):
+            return UIAction(title: item.title, image: item.imageName.flatMap { UIImage(systemName: $0) },
+                            attributes: item.destructive ? .destructive : []) { [weak self] _ in
+                self?.requestBackupConsent(then: item.handler)
+            }
+        case let .group(key, icon, entries):
+            return UIMenu(title: String(localizationKey: key), image: UIImage(systemName: icon),
+                          children: entries.map(backupMenuElement))
+        }
     }
 
     private static let backupRiskConsentKey = "BackupRestoreRiskAccepted"
@@ -514,30 +525,25 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
 
     @objc private func presentBackupMenu(_ sender: Any?) {
         requestBackupConsent { [weak self] in
-            self?.presentAcceptedBackupMenu(sender)
+            guard let self = self else { return }
+            self.presentBackupSheet(self.backupMenuItems(), titleKey: "Backup_Restore", sender: sender)
         }
     }
 
-    private func presentAcceptedBackupMenu(_ sender: Any?) {
-        let alert = UIAlertController(title: String(localizationKey: "Backup_Restore"),
+    private func presentBackupSheet(_ entries: [BackupEntry], titleKey: String, sender: Any?) {
+        let alert = UIAlertController(title: String(localizationKey: titleKey),
                                       message: nil,
                                       preferredStyle: .actionSheet)
-        let entries: [(String, () -> Void)] = [
-            ("Backup_Task_List", { [weak self] in self?.showBackupTasks() }),
-            ("Backup_Packages", { [weak self] in self?.backupAllPackages() }),
-            ("Backup_Configuration", { [weak self] in self?.backupConfiguration() }),
-            ("Backup_Sources", { [weak self] in self?.backupSources() }),
-            ("Restore_All_Packages", { [weak self] in self?.restoreAllPackages() }),
-            ("Restore_Configuration", { [weak self] in self?.restoreConfiguration() }),
-            ("Restore_Sources", { [weak self] in self?.restoreSources() }),
-            ("Backup_View", { [weak self] in self?.openBackupsInFilza() })
-        ]
-        for (key, action) in entries {
-            alert.addAction(UIAlertAction(title: String(localizationKey: key), style: .default) { _ in action() })
+        for entry in entries {
+            switch entry {
+            case let .action(item):
+                alert.addAction(UIAlertAction(title: item.title, style: item.destructive ? .destructive : .default) { _ in item.handler() })
+            case let .group(key, _, children):
+                alert.addAction(UIAlertAction(title: String(localizationKey: key), style: .default) { [weak self] _ in
+                    self?.presentBackupSheet(children, titleKey: key, sender: sender)
+                })
+            }
         }
-        alert.addAction(UIAlertAction(title: String(localizationKey: "Backup_Clear"), style: .destructive) { [weak self] _ in
-            self?.presentClearBackupsMenu()
-        })
         alert.addAction(UIAlertAction(title: String(localizationKey: "Cancel"), style: .cancel))
         if let popover = alert.popoverPresentationController {
             popover.sourceView = (sender as? UIView) ?? view

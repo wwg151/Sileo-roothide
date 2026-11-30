@@ -9,6 +9,9 @@
 */
 
 // Common Prompts
+"Backup_Menu_Backup" = "Back Up";
+"Backup_Menu_Restore" = "Restore";
+"Backup_Menu_Manage" = "Manage Backups";
 "Backup_Task_List" = "Task List";
 "Backup_Task_Complete_Action" = "View Installation Completion Actions";
 "Backup_Task_Running" = "Running tasks in order…";
