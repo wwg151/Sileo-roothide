@@ -404,16 +404,11 @@ class SileoAppDelegate: UIResponder, UIApplicationDelegate, UITabBarControllerDe
             
             sourcesVC.refreshSources(forceUpdate: false, forceReload: true, isBackground: false, useRefreshControl: true, useErrorScreen: true, completion: { _, _ in
                 PackageListManager.shared.upgradeAll(completion: {
-                    let skipsConfirmation = UserDefaults.standard.bool(forKey: "SkipOperationConfirmation")
                     alert.dismiss(animated: true) {
-                        if skipsConfirmation {
-                            DownloadManager.shared.viewController.startWithoutConfirmationIfPossible()
-                        } else {
-                            if UserDefaults.standard.bool(forKey: "AutoConfirmUpgradeAllShortcut", fallback: false) {
-                                DownloadManager.shared.viewController.confirmQueued(self)
-                            }
-                            tabBarController.presentPopupController()
+                        if UserDefaults.standard.bool(forKey: "AutoConfirmUpgradeAllShortcut", fallback: false) {
+                            DownloadManager.shared.viewController.confirmQueued(self)
                         }
+                        tabBarController.presentPopupController()
                     }
                 })
             })

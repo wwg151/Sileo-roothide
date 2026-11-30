@@ -423,8 +423,7 @@ final class BackupProgressAlert: SileoPanelViewController {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, !self.session.closed else { return }
                 self.startNextQueuedTask()
-                guard !UserDefaults.standard.bool(forKey: "AutoRespring"),
-                      !self.roundRunning, !self.session.hasPendingTasks,
+                guard !self.roundRunning, !self.session.hasPendingTasks,
                       !self.restoreCompletionFailed, !self.restoreNeedsRespring,
                       !self.session.tasks.isEmpty,
                       self.session.tasks.allSatisfy({ $0.outcome == true }),
@@ -706,7 +705,6 @@ final class BackupProgressAlert: SileoPanelViewController {
 
     private var showsRespringChoices: Bool {
         !roundRunning && onFinishedClose != nil && restoreNeedsRespring
-            && !UserDefaults.standard.bool(forKey: "AutoRespring")
     }
 
     @objc private func respringLaterTapped() {

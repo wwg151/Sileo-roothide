@@ -27,20 +27,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
     private var fixedQueueNodeSignature = ""
     private var fixedTaskClosing = false
 
-    /// Only completion while visibly open may run the automatic action.
-    var allowsAutomaticTaskCompletion: Bool {
-        guard UIApplication.shared.applicationState == .active,
-              popupIsPresented, TabBarController.popupIsOpen,
-              !fixedTaskClosing, !popupIsClosing,
-              let controller = downloadsController,
-              controller.viewIfLoaded?.window != nil,
-              !controller.isBeingDismissed,
-              controller.transitionCoordinator == nil else { return false }
-        if usesFixedQueue { return controller.presentingViewController != nil }
-        let gestureState = popupContentView.popupInteractionGestureRecognizer.state
-        return popupPresentationState == .open && gestureState != .began && gestureState != .changed
-    }
-
     private func layoutFixedQueue() {
         guard usesFixedQueue else { return }
         if fixedQueue.superview == nil {

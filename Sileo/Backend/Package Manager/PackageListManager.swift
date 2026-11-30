@@ -651,8 +651,7 @@ final class PackageListManager {
         DownloadManager.shared.upgradeAll(packages: upgrades) {
             DownloadManager.shared.reloadData(recheckPackages: true) {
                 completion?()
-                if UserDefaults.standard.bool(forKey: "UpgradeAllAutoQueue", fallback: true)
-                    && !UserDefaults.standard.bool(forKey: "SkipOperationConfirmation") {
+                if UserDefaults.standard.bool(forKey: "UpgradeAllAutoQueue", fallback: true) {
                     TabBarController.singleton?.presentPopupController()
                 }
             }

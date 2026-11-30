@@ -789,11 +789,6 @@ class DownloadsTableViewController: SileoViewController {
             self.uninstalldeps = uninstalldeps
             self.errors = ContiguousArray<APTBrokenPackage>(errors)
         }
-        if !errors.isEmpty { revealAutomaticFailure() }
-        if DownloadManager.shared.operationCount() == 0 {
-            automaticStartNeedsReview = false
-            openedAutomaticFailure = false
-        }
         rebuildTaskGroups()
         self.tableView?.reloadData()
         self.reloadControlsOnly()
@@ -862,9 +857,6 @@ class DownloadsTableViewController: SileoViewController {
             return
         }
         
-        if !(download.failureReason ?? "").isEmpty {
-            revealAutomaticFailure()
-        }
         let groupsChanged = rebuildTaskGroups()
         if groupsChanged {
             tableView?.reloadData()
@@ -963,42 +955,10 @@ class DownloadsTableViewController: SileoViewController {
         TabBarController.singleton?.updatePopup(bypass: true)
     }
     
-    private var automaticStartNeedsReview = false
-    private var openedAutomaticFailure = false
-
-    public func startWithoutConfirmationIfPossible() {
-        let manager = DownloadManager.shared
-        guard UserDefaults.standard.bool(forKey: "SkipOperationConfirmation"),
-              manager.restoreBatch == nil, !manager.queueRunning, !manager.aptRunning,
-              !isFinishedInstalling, manager.operationCount() > 0 else { return }
-        loadViewIfNeeded()
-        let essentialRemoval = (uninstallations + uninstalldeps).contains {
-            manager.isEssential($0.package)
-        }
-        if automaticStartNeedsReview || !errors.isEmpty || essentialRemoval {
-            automaticStartNeedsReview = true
-            TabBarController.singleton?.presentPopupController()
-            return
-        }
-        confirmQueued(nil)
-    }
-
-    private func revealAutomaticFailure() {
-        guard UserDefaults.standard.bool(forKey: "SkipOperationConfirmation"),
-              !openedAutomaticFailure else { return }
-        openedAutomaticFailure = true
-        automaticStartNeedsReview = true
-        TabBarController.singleton?.updatePopup(completion: {
-            TabBarController.singleton?.presentPopupController()
-        })
-    }
-
     @IBAction public func confirmQueued(_ sender: Any?) {
         let manager = DownloadManager.shared
         guard manager.restoreBatch == nil, !manager.aptRunning, !manager.queueRunning,
               manager.vars.errors.isEmpty, manager.operationCount() > 0 else { return }
-        automaticStartNeedsReview = false
-        openedAutomaticFailure = false
         NSLog("SileoLog: confirmQueued(\(sender))")
         if sender != nil {
             let actions = uninstallations + uninstalldeps
@@ -1200,10 +1160,6 @@ class DownloadsTableViewController: SileoViewController {
     }
     
     @IBAction private func completeButtonTapped(_ sender: Any?) {
-        performCompletionAction()
-    }
-
-    private func performCompletionAction() {
         if returnButtonAction == .back && !refreshSileo {
             queueCompleted()
             return
@@ -1466,30 +1422,13 @@ class DownloadsTableViewController: SileoViewController {
                 
                 TabBarController.singleton?.updatePopup()
                 
-                // Decide only when the transaction completes. Opening a retained
-                // queue later must never replay an automatic restart.
                 let hasDownloadErrors = DownloadManager.shared.vars.queuedDownloads.raw.values.contains {
                     $0.session == DownloadManager.shared.currentDownloadSession
                         && !($0.failureReason ?? "").isEmpty
                 }
-                if status != 0 || self.taskCancelled || !self.errors.isEmpty || hasDownloadErrors {
-                    if !self.taskCancelled { self.revealAutomaticFailure() }
+                if status != 0 || self.taskCancelled || !self.errors.isEmpty || hasDownloadErrors
+                    || UserDefaults.standard.bool(forKey: "AlwaysShowLog") {
                     self.showDetails(nil)
-                } else if UserDefaults.standard.bool(forKey: "AutoRespring") {
-                    if UserDefaults.standard.bool(forKey: "AlwaysShowLog") {
-                        self.showDetails(nil)
-                    }
-                    switch self.returnButtonAction {
-                    case .back, .uicache, .reopen:
-                        self.performCompletionAction()
-                    case .reload, .restart:
-                        if TabBarController.singleton?.allowsAutomaticTaskCompletion == true {
-                            self.performCompletionAction()
-                        }
-                    case .reboot, .usreboot:
-                        // Preserve the original requirement for an explicit tap.
-                        break
-                    }
                 } else if !self.shouldShow(self.returnButtonAction) {
                     // Ordinary completions can close without running a finish command.
                     self.queueCompleted()
