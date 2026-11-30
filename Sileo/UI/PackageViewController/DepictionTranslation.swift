@@ -211,9 +211,9 @@ enum DepictionTranslation {
             pieceGroup.append(fragmentGroup[index])
         }
         guard !pieces.isEmpty else { completion(nil, hasUnknownSource); return }
-        func run() {
+        availablePairs { available in
             guard isCurrent() else { return }
-            var resolvedPairs: [[String]]?
+            let pairs = available ?? []
             var translations = [String: String]()
             var incomplete = hasUnknownSource
             func buildResult() -> Result {
@@ -238,57 +238,71 @@ enum DepictionTranslation {
             // A paragraph the engine leaves empty is asked for again at the end,
             // when the session has warmed up: that is where most of the stray
             // untranslated lines on a long page come from.
-            var queue = Array(pieces.indices)
-            var position = 0
+            // Two in-flight fragments per page. Round-robin across tabs so a long
+            // description cannot keep the changelog waiting. A lone tab uses both slots.
+            var queues = Array(repeating: [Int](), count: tabs.count)
+            for index in pieces.indices { queues[pieceGroup[index]].append(index) }
+            var positions = Array(repeating: 0, count: tabs.count)
+            var remaining = queues.map { $0.count }
+            var nextGroup = 0
+            var active = 0
             var missed = [Int]()
             var retried = false
-            var handedBack = -1
-            var lastIndex = -1
-            func carryOn() {
+            func nextIndex() -> Int? {
+                for _ in queues.indices {
+                    let group = nextGroup
+                    nextGroup = (group + 1) % queues.count
+                    if positions[group] < queues[group].count {
+                        let index = queues[group][positions[group]]
+                        positions[group] += 1
+                        return index
+                    }
+                }
+                return nil
+            }
+            func pump() {
                 guard isCurrent() else { return }
-                guard position < queue.count else {
-                    if !retried, !missed.isEmpty {
-                        retried = true
-                        queue = missed
-                        missed = []
-                        position = 0
-                        carryOn()
-                        return
-                    }
-                    finish()
-                    return
+                while active < 2, let index = nextIndex() {
+                    active += 1
+                    submit(index)
                 }
-                let index = queue[position]
-                position += 1
-                if !retried, let progress = progress, lastIndex >= 0,
-                   pieceGroup[index] != pieceGroup[lastIndex], handedBack != pieceGroup[lastIndex],
-                   !translations.isEmpty {
-                    handedBack = pieceGroup[lastIndex]
-                    progress(buildResult())
-                }
-                lastIndex = index
-                let piece = pieces[index]
-                guard let pairs = resolvedPairs else {
-                    availablePairs { pairs in
+                guard active == 0 else { return }
+                if !retried, !missed.isEmpty {
+                    retried = true
+                    for index in missed { queues[pieceGroup[index]].append(index) }
+                    missed.removeAll()
+                    pump()
+                } else { finish() }
+            }
+            func submit(_ index: Int) {
+                let group = pieceGroup[index]
+                // Yield on cache hits too; all counters, callbacks and UI snapshots
+                // stay on main, while the system service processes the two requests.
+                func settled() {
+                    DispatchQueue.main.async {
                         guard isCurrent() else { return }
-                        resolvedPairs = pairs ?? []
-                        position -= 1
-                        carryOn()
+                        active -= 1
+                        if !retried {
+                            remaining[group] -= 1
+                            if remaining[group] == 0, (!missed.isEmpty || remaining.contains(where: { $0 > 0 })),
+                               !translations.isEmpty { progress?(buildResult()) }
+                        }
+                        pump()
                     }
-                    return
                 }
+                let piece = pieces[index]
                 let pair = pairs.filter { $0.count == 2 && score($0[0], piece.source) > 0 && score($0[1], target) > 0 }
                     .max { score($0[0], piece.source) * 4 + score($0[1], target) < score($1[0], piece.source) * 4 + score($1[1], target) }
                 guard let pair = pair else {
                     failed(piece, pair: nil)
                     incomplete = true
-                    DispatchQueue.main.async { carryOn() }
+                    settled()
                     return
                 }
                 let key = ("system:" + pair[0] + ">" + pair[1] + "\n" + piece.text) as NSString
                 func record(_ translated: String) {
                     translations[piece.text] = translated
-                    DispatchQueue.main.async { carryOn() }
+                    settled()
                 }
                 if let answer = cache.object(forKey: key) {
                     record(answer as String)
@@ -297,7 +311,7 @@ enum DepictionTranslation {
                 func request(_ onlyOffline: Bool) {
                     guard isCurrent() else { return }
                     let cancel = SileoSystemTranslate(piece.text, pair[0], pair[1], onlyOffline) { answer in
-                        register(0, nil)
+                        register(index, nil)
                         guard isCurrent() else { return }
                         if let cleanAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !cleanAnswer.isEmpty {
@@ -311,16 +325,15 @@ enum DepictionTranslation {
                         } else {
                             failed(piece, pair: pair)
                             if retried { incomplete = true } else { missed.append(index) }
-                            carryOn()
+                            settled()
                         }
                     }
-                    register(0, cancel)
+                    register(index, cancel)
                 }
                 request(false)
             }
-            carryOn()
+            pump()
         }
-        run()
     }
 
     /// The tabs a depiction shows, so each one's text can be finished and drawn
