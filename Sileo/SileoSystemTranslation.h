@@ -8,7 +8,4 @@ typedef void (^SileoTranslationCancellation)(void);
 SileoTranslationCancellation SileoSystemTranslate(NSString *text, NSString *source, NSString *target, BOOL offline,
                                                   void (^completion)(NSString * _Nullable translation));
 
-SileoTranslationCancellation SileoSystemTranslateOnLane(BOOL secondary, BOOL speculative, NSString *text, NSString *source,
-                                                         NSString *target, BOOL offline,
-                                                         void (^completion)(NSString * _Nullable translation));
 NS_ASSUME_NONNULL_END

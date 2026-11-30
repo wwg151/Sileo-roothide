@@ -211,9 +211,9 @@ enum DepictionTranslation {
             pieceGroup.append(fragmentGroup[index])
         }
         guard !pieces.isEmpty else { completion(nil, hasUnknownSource); return }
-        availablePairs { available in
+        func run() {
             guard isCurrent() else { return }
-            let pairs = available ?? []
+            var resolvedPairs: [[String]]?
             var translations = [String: String]()
             var incomplete = hasUnknownSource
             func buildResult() -> Result {
@@ -235,92 +235,74 @@ enum DepictionTranslation {
                 guard !translations.isEmpty else { completion(nil, incomplete); return }
                 completion(buildResult(), incomplete)
             }
-            // Interleave tab fragments in submission order, but always render the
-            // original depiction tree. Callback order never determines text order.
-            let groups = Dictionary(grouping: pieces.indices) { pieceGroup[$0] }
-            var queue = [Int]()
-            var liveGroups = groups.keys.sorted()
-            var row = 0
-            while !liveGroups.isEmpty {
-                liveGroups = liveGroups.filter { row < (groups[$0]?.count ?? 0) }
-                for group in liveGroups { if let list = groups[group] { queue.append(list[row]) } }
-                row += 1
-            }
-            var remaining = groups.mapValues { $0.count }
+            // A paragraph the engine leaves empty is asked for again at the end,
+            // when the session has warmed up: that is where most of the stray
+            // untranslated lines on a long page come from.
+            var queue = Array(pieces.indices)
             var position = 0
-            var busy = Set<Int>()
-            var retry = false
-            var serial = false
-            func pump() {
+            var missed = [Int]()
+            var retried = false
+            var handedBack = -1
+            var lastIndex = -1
+            func carryOn() {
                 guard isCurrent() else { return }
-                if position == queue.count, busy.isEmpty {
-                    // Audit the source inventory rather than trusting a completion
-                    // counter. Retry every unresolved piece serially on lane zero.
-                    let missing = pieces.indices.filter { translations[pieces[$0].text] == nil }
-                    if !retry, !missing.isEmpty {
-                        queue = missing
+                guard position < queue.count else {
+                    if !retried, !missed.isEmpty {
+                        retried = true
+                        queue = missed
+                        missed = []
                         position = 0
-                        retry = true
-                    } else {
-                        incomplete = hasUnknownSource || !missing.isEmpty
-                        finish()
+                        carryOn()
                         return
                     }
+                    finish()
+                    return
                 }
-                if serial && !busy.isEmpty { return }
-                for lane in 0..<((serial || retry) ? 1 : 2) where !busy.contains(lane) && position < queue.count {
-                    let index = queue[position]
-                    position += 1
-                    busy.insert(lane)
-                    submit(index, lane)
+                let index = queue[position]
+                position += 1
+                if !retried, let progress = progress, lastIndex >= 0,
+                   pieceGroup[index] != pieceGroup[lastIndex], handedBack != pieceGroup[lastIndex],
+                   !translations.isEmpty {
+                    handedBack = pieceGroup[lastIndex]
+                    progress(buildResult())
                 }
-            }
-            func submit(_ index: Int, _ lane: Int) {
+                lastIndex = index
                 let piece = pieces[index]
-                func advance() {
-                    DispatchQueue.main.async {
+                guard let pairs = resolvedPairs else {
+                    availablePairs { pairs in
                         guard isCurrent() else { return }
-                        busy.remove(lane)
-                        if !retry {
-                            let group = pieceGroup[index]
-                            remaining[group, default: 0] -= 1
-                            if remaining[group] == 0, !translations.isEmpty,
-                               translations.count < pieces.count { progress?(buildResult()) }
-                        }
-                        pump()
+                        resolvedPairs = pairs ?? []
+                        position -= 1
+                        carryOn()
                     }
+                    return
                 }
                 let pair = pairs.filter { $0.count == 2 && score($0[0], piece.source) > 0 && score($0[1], target) > 0 }
                     .max { score($0[0], piece.source) * 4 + score($0[1], target) < score($1[0], piece.source) * 4 + score($1[1], target) }
                 guard let pair = pair else {
                     failed(piece, pair: nil)
-                    advance()
+                    incomplete = true
+                    DispatchQueue.main.async { carryOn() }
                     return
                 }
                 let key = ("system:" + pair[0] + ">" + pair[1] + "\n" + piece.text) as NSString
                 func record(_ translated: String) {
                     translations[piece.text] = translated
-                    advance()
+                    DispatchQueue.main.async { carryOn() }
                 }
                 if let answer = cache.object(forKey: key) {
                     record(answer as String)
                     return
                 }
                 func request(_ onlyOffline: Bool) {
-                    let speculative = !serial && !retry && pieces.count > 1
                     guard isCurrent() else { return }
-                    let cancel = SileoSystemTranslateOnLane(lane != 0, speculative, piece.text, pair[0], pair[1], onlyOffline) { answer in
-                        register(lane, nil)
+                    let cancel = SileoSystemTranslate(piece.text, pair[0], pair[1], onlyOffline) { answer in
+                        register(0, nil)
                         guard isCurrent() else { return }
                         if let cleanAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !cleanAnswer.isEmpty {
                             cache.setObject(cleanAnswer as NSString, forKey: key)
                             record(cleanAnswer)
-                        } else if speculative {
-                            serial = true
-                            queue.append(index)
-                            remaining[pieceGroup[index], default: 0] += 1
-                            advance()
                         } else if !onlyOffline {
                             // This piece, not the rest of the page: one failure used to
                             // send every later fragment to an offline model that most
@@ -328,15 +310,17 @@ enum DepictionTranslation {
                             request(true)
                         } else {
                             failed(piece, pair: pair)
-                            advance()
+                            if retried { incomplete = true } else { missed.append(index) }
+                            carryOn()
                         }
                     }
-                    register(lane, cancel)
+                    register(0, cancel)
                 }
                 request(false)
             }
-            pump()
+            carryOn()
         }
+        run()
     }
 
     /// The tabs a depiction shows, so each one's text can be finished and drawn

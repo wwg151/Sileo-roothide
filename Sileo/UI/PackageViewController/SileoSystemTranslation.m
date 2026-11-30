@@ -105,14 +105,17 @@ static NSString *TranslatedText(id result) {
     return [text isKindOfClass:NSString.class] ? text : nil;
 }
 
-// The service has one active session on iOS 16. Keep its translator alive.
+// One translator and its session serve the whole app. iOS 16 starts a text
+// session on the translator itself, and a translator made per sentence is
+// answered with nothing at all.
 static id SileoTranslationEngine(void) {
     static id translator;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         translator = [translatorClass new];
-        if ([translator respondsToSelector:@selector(startTranslationSession)])
+        if ([translator respondsToSelector:NSSelectorFromString(@"startTranslationSession")]) {
             [translator startTranslationSession];
+        }
     });
     return translator;
 }
@@ -134,7 +137,6 @@ static NSMutableSet *SileoActiveTranslationJobs(void) {
 @property (nonatomic, copy) NSString *source;
 @property (nonatomic, copy) NSString *target;
 @property (nonatomic) BOOL offline;
-@property (nonatomic) BOOL speculative;
 @property (nonatomic) NSInteger attempt;
 @property (nonatomic) NSInteger token;
 @property (nonatomic, strong) id request;
@@ -205,12 +207,6 @@ static NSMutableSet *SileoActiveTranslationJobs(void) {
         }
         self.request = request;
         [translator translate:request];
-        if (self.speculative) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 900 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                SileoTranslationJob *job = weakSelf;
-                if (job && job.token == token) [job finish:nil];
-            });
-        }
     } @catch (NSException *exception) {
         [self finish:nil];
         return;
@@ -245,7 +241,7 @@ static NSMutableSet *SileoActiveTranslationJobs(void) {
 
 @end
 
-SileoTranslationCancellation SileoSystemTranslateOnLane(BOOL secondary, BOOL speculative, NSString *text, NSString *source, NSString *target, BOOL offline,
+SileoTranslationCancellation SileoSystemTranslate(NSString *text, NSString *source, NSString *target, BOOL offline,
                                                   void (^completion)(NSString *)) {
     if (!SileoSystemTranslationAvailable()) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
@@ -256,15 +252,9 @@ SileoTranslationCancellation SileoSystemTranslateOnLane(BOOL secondary, BOOL spe
     job.source = source;
     job.target = target;
     job.offline = offline;
-    job.speculative = speculative;
     job.completion = completion;
     // Always return the cancellation handle before the first possible answer.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, secondary ? 180 * NSEC_PER_MSEC : 0), dispatch_get_main_queue(), ^{ [job start]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ [job start]; });
     __weak SileoTranslationJob *weakJob = job;
     return ^{ [weakJob cancel]; };
-}
-
-SileoTranslationCancellation SileoSystemTranslate(NSString *text, NSString *source, NSString *target, BOOL offline,
-                                                  void (^completion)(NSString *)) {
-    return SileoSystemTranslateOnLane(NO, NO, text, source, target, offline, completion);
 }
