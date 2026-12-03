@@ -109,6 +109,10 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         delegate = self
         TabBarController.singleton = self
         popupPresentationDelegate = self
+        SileoScrollWatcher.shared.onChange = { [weak self] moving in
+            self?.setFloatingBarFaded(moving)
+        }
+        SileoScrollWatcher.shared.install()
         
         let savedTab = UserDefaults.standard.integer(forKey: TabBarController.lastSelectedTabKey)
         if let count = viewControllers?.count, savedTab > 0, savedTab < count {
@@ -1137,6 +1141,13 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
     private var floatingSettled = false
     private var floatingTrusted = false
     private var floatingTrustedReselected = false
+    /// True while a list under the bar is being dragged or is still flinging.
+    private var floatingBarFaded = false
+    /// False until the first calibration has placed the items; the bar stays
+    /// invisible meanwhile, as it always has on a cold launch.
+    private var floatingBarRevealed = true
+    /// How far the bar steps back while the list under it moves.
+    private let floatingFadedAlpha: CGFloat = 0.75
     private let floatingItemWidthKey = "FloatingTabBarCalibratedItemWidth"
     private let floatingBarWidthKey = "FloatingTabBarCalibratedBarWidth"
     private var floatingReferenceWidth: CGFloat {
@@ -1151,8 +1162,59 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         }
         // The window covers the tab bar; it must not fade back in over it.
         guard !TabBarController.popupIsOpen else { return }
-        guard self.tabBar.alpha < 1 else { return }
-        UIView.animate(withDuration: 0.2) { self.tabBar.alpha = 1 }
+        guard !floatingBarRevealed else { return }
+        floatingBarRevealed = true
+        updateFloatingBarAlpha(animated: true)
+    }
+
+    /// The bar is fully opaque at rest. While a list under it moves it steps
+    /// back, as the chat's composer does in Luros: never hidden, only quiet,
+    /// so a tap on the bar still lands while the reader is scrolling. The
+    /// queue card above it belongs to the same cluster and goes with it.
+    private func setFloatingBarFaded(_ faded: Bool) {
+        guard floatingBarFaded != faded else { return }
+        floatingBarFaded = faded
+        if isFloatingEnabled, floatingBackground != nil {
+            updateFloatingBarAlpha(animated: true)
+        }
+        updateFixedQueueAlpha(animated: true)
+    }
+
+    private func updateFixedQueueAlpha(animated: Bool) {
+        guard usesFixedQueue else { return }
+        let target: CGFloat = floatingBarFaded ? floatingFadedAlpha : 1
+        guard abs(fixedQueue.alpha - target) > 0.001 else { return }
+        guard animated, !UIAccessibility.isReduceMotionEnabled else {
+            fixedQueue.layer.removeAllAnimations()
+            fixedQueue.alpha = target
+            return
+        }
+        UIView.animate(withDuration: 0.2, delay: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.fixedQueue.alpha = target
+        }
+    }
+
+    private func updateFloatingBarAlpha(animated: Bool) {
+        let target: CGFloat
+        if !isFloatingEnabled {
+            target = 1
+        } else if !floatingBarRevealed {
+            // Still being calibrated: the bar has no business showing yet.
+            target = 0
+        } else {
+            target = floatingBarFaded ? floatingFadedAlpha : 1
+        }
+        guard abs(tabBar.alpha - target) > 0.001 else { return }
+        guard animated, !UIAccessibility.isReduceMotionEnabled else {
+            tabBar.layer.removeAllAnimations()
+            tabBar.alpha = target
+            return
+        }
+        UIView.animate(withDuration: 0.2, delay: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.tabBar.alpha = target
+        }
     }
     private var originalStandardAppearance: UITabBarAppearance?
     private var originalScrollEdgeAppearance: UITabBarAppearance?
@@ -1348,6 +1410,11 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
                 floatingTrustedReselected = false
                 UserDefaults.standard.removeObject(forKey: floatingItemWidthKey)
                 UserDefaults.standard.removeObject(forKey: floatingBarWidthKey)
+                floatingBarFaded = false
+                floatingBarRevealed = true
+                self.fixedQueue.layer.removeAllAnimations()
+                self.fixedQueue.alpha = 1
+                self.tabBar.layer.removeAllAnimations()
                 self.tabBar.alpha = 1
                 self.tabBar._blurEnabled = true
                 self.tabBar.standardAppearance = originalStandardAppearance ?? UITabBarAppearance()
@@ -1384,6 +1451,8 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             } else {
                 // Hide until item metrics have been corrected, to avoid a visible shrink
                 floatingSettled = false
+                floatingBarRevealed = false
+                self.tabBar.layer.removeAllAnimations()
                 self.tabBar.alpha = 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                     if let self = self, self.isFloatingEnabled { self.revealFloatingTabBar(save: false) }
@@ -1788,6 +1857,144 @@ extension LNPopupBar {
         sileo_layoutSubviews()
         TabBarController.applyFloatingPopupContentInset(to: self)
         TabBarController.updateCapsuleMask(for: self)
+    }
+}
+
+/// Follows the scroll views the app puts on screen, so a bar floating over a
+/// list can step back while the list moves and come back once it stops — the
+/// way the chat's composer fades in Luros while the transcript scrolls.
+final class SileoScrollWatcher: NSObject {
+    static let shared = SileoScrollWatcher()
+
+    /// Called on the main queue with whether a list is moving right now.
+    var onChange: ((Bool) -> Void)?
+    private(set) var isMoving = false
+
+    private final class Observation {
+        weak var scrollView: UIScrollView?
+        let tokens: [NSKeyValueObservation]
+
+        init(scrollView: UIScrollView, tokens: [NSKeyValueObservation]) {
+            self.scrollView = scrollView
+            self.tokens = tokens
+        }
+    }
+
+    private var observations: [ObjectIdentifier: Observation] = [:]
+    private var settle: Timer?
+    private var backgroundObserver: NSObjectProtocol?
+    private var installed = false
+
+    /// Every scroll view reaches this through `UIView`'s `didMoveToWindow`, so
+    /// one exchange covers the whole app without each list being taught about
+    /// the bar. Only scroll views are watched; everything else passes through.
+    func install() {
+        guard !installed else { return }
+        installed = true
+        guard let original = class_getInstanceMethod(UIView.self, #selector(UIView.didMoveToWindow)),
+              let replacement = class_getInstanceMethod(UIView.self, #selector(UIView.sileo_didMoveToWindow)) else {
+            return
+        }
+        method_exchangeImplementations(original, replacement)
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // A fling does not survive the app leaving the screen, and a bar
+            // left faded would come back at rest looking wrong.
+            self?.rest()
+        }
+    }
+
+    fileprivate func track(_ scrollView: UIScrollView) {
+        let key = ObjectIdentifier(scrollView)
+        guard scrollView.window != nil else {
+            observations[key] = nil
+            scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panChanged(_:)))
+            return
+        }
+        if let entry = observations[key], entry.scrollView === scrollView { return }
+        // The drag itself is heard from the scroll view's own pan, and the
+        // offset and bounds are watched as well so a list moved another way
+        // still counts.
+        scrollView.panGestureRecognizer.addTarget(self, action: #selector(panChanged(_:)))
+        let offset = scrollView.observe(\.contentOffset, options: [.new]) { [weak self, weak scrollView] _, _ in
+            guard let self = self, let scrollView = scrollView else { return }
+            self.moved(scrollView)
+        }
+        let bounds = scrollView.observe(\.bounds, options: [.new]) { [weak self, weak scrollView] _, _ in
+            guard let self = self, let scrollView = scrollView else { return }
+            self.moved(scrollView)
+        }
+        observations[key] = Observation(scrollView: scrollView, tokens: [offset, bounds])
+    }
+
+    @objc private func panChanged(_ gesture: UIPanGestureRecognizer) {
+        guard let scrollView = gesture.view as? UIScrollView else { return }
+        switch gesture.state {
+        case .began, .changed:
+            moved(scrollView)
+        case .ended, .cancelled, .failed:
+            // The fling carries on after the finger lifts; the settle timer
+            // keeps asking until the list has actually stopped.
+            scheduleSettle()
+        default:
+            break
+        }
+    }
+
+    private func moved(_ scrollView: UIScrollView) {
+        // Layout passes and transforms move bounds too, so only a drag or a
+        // fling under the reader's finger counts as the list moving.
+        guard scrollView.isTracking || scrollView.isDecelerating else { return }
+        if !isMoving {
+            isMoving = true
+            onChange?(true)
+        }
+        scheduleSettle()
+    }
+
+    /// The list never says when a fling has come to rest, so ask again once it
+    /// has had a moment to stop; while anything on screen is still moving,
+    /// keep asking.
+    private func scheduleSettle() {
+        settle?.invalidate()
+        let timer = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            if self.anyMoving() {
+                self.scheduleSettle()
+            } else {
+                self.rest()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        settle = timer
+    }
+
+    private func anyMoving() -> Bool {
+        for entry in observations.values {
+            guard let scrollView = entry.scrollView else { continue }
+            if scrollView.isTracking || scrollView.isDecelerating { return true }
+        }
+        return false
+    }
+
+    private func rest() {
+        settle?.invalidate()
+        settle = nil
+        guard isMoving else { return }
+        isMoving = false
+        onChange?(false)
+    }
+}
+
+extension UIView {
+    /// Exchanged with the view's own `didMoveToWindow`, so a scroll view on its
+    /// way on screen starts being watched and one leaving stops.
+    @objc func sileo_didMoveToWindow() {
+        sileo_didMoveToWindow()
+        if let scrollView = self as? UIScrollView {
+            SileoScrollWatcher.shared.track(scrollView)
+        }
     }
 }
 
