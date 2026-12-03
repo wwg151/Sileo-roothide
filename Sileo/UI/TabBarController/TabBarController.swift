@@ -13,7 +13,7 @@ import ObjectiveC
 /// Key for the frame the queue bar's title had after we moved it.
 private var popupTitleShiftKey: UInt8 = 0
 
-class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupPresentationDelegate, UIAdaptivePresentationControllerDelegate {
+class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupPresentationDelegate, UIAdaptivePresentationControllerDelegate, UIGestureRecognizerDelegate {
     static var singleton: TabBarController?
     private var downloadsController: UINavigationController?
     private var usesFixedQueue: Bool { UIDevice.current.userInterfaceIdiom == .phone }
@@ -113,6 +113,7 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             self?.setFloatingBarFaded(moving)
         }
         SileoScrollWatcher.shared.install()
+        view.addGestureRecognizer(scrollFadePan)
         
         let savedTab = UserDefaults.standard.integer(forKey: TabBarController.lastSelectedTabKey)
         if let count = viewControllers?.count, savedTab > 0, savedTab < count {
@@ -1148,6 +1149,16 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
     private var floatingBarRevealed = true
     /// How far the bar steps back while the list under it moves.
     private let floatingFadedAlpha: CGFloat = 0.75
+    /// Every drag passes under this pan, so a list whose scroll view never
+    /// announced itself still quiets the bar while it moves.
+    private lazy var scrollFadePan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(scrollFadePanChanged(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.maximumNumberOfTouches = 2
+        pan.delegate = self
+        return pan
+    }()
     private let floatingItemWidthKey = "FloatingTabBarCalibratedItemWidth"
     private let floatingBarWidthKey = "FloatingTabBarCalibratedBarWidth"
     private var floatingReferenceWidth: CGFloat {
@@ -1178,6 +1189,39 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             updateFloatingBarAlpha(animated: true)
         }
         updateFixedQueueAlpha(animated: true)
+    }
+
+    @objc private func scrollFadePanChanged(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            // The finger may be on a cell or on a web view's content: the
+            // scroll views are up the chain, and only a moving one counts.
+            for scrollView in scrollViews(under: gesture.location(in: view)) {
+                SileoScrollWatcher.shared.began(scrollView)
+            }
+        case .ended, .cancelled, .failed:
+            SileoScrollWatcher.shared.ended()
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === scrollFadePan || otherGestureRecognizer === scrollFadePan
+    }
+
+    private func scrollViews(under point: CGPoint) -> [UIScrollView] {
+        var found: [UIScrollView] = []
+        var candidate = view.hitTest(point, with: nil)
+        while let current = candidate {
+            if let scrollView = current as? UIScrollView,
+               !found.contains(where: { $0 === scrollView }) {
+                found.append(scrollView)
+            }
+            candidate = current.superview
+        }
+        return found
     }
 
     private func updateFixedQueueAlpha(animated: Bool) {
@@ -1940,6 +1984,19 @@ final class SileoScrollWatcher: NSObject {
         default:
             break
         }
+    }
+
+    /// A drag heard from the bar's own pan, registered on the spot: a list
+    /// whose scroll view never announced itself still quiets the bar.
+    func began(_ scrollView: UIScrollView) {
+        track(scrollView)
+        moved(scrollView)
+    }
+
+    /// The finger has lifted; a fling may still be going, so the settle timer
+    /// decides when the cluster comes back.
+    func ended() {
+        scheduleSettle()
     }
 
     private func moved(_ scrollView: UIScrollView) {
