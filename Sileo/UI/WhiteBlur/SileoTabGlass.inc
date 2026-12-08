@@ -1,6 +1,4 @@
-// The floating bar's surface: while Liquid Glass is on the view steps out of
-// the way so the system material behind the tab bar can show the page, and
-// otherwise it draws the app's opaque surface with its highlights.
+// Glass-like surface over an opaque base: never samples page content.
 #import <QuartzCore/QuartzCore.h>
 
 @implementation SileoTabGlassView {
@@ -48,12 +46,6 @@
     [self setNeedsLayout];
 }
 
-- (void)setFlatSurface:(BOOL)flatSurface {
-    if (_flatSurface == flatSurface) return;
-    _flatSurface = flatSurface;
-    [self setNeedsLayout];
-}
-
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     [self setNeedsLayout];
@@ -61,9 +53,6 @@
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
-    _surface.hidden = NO;
-    _rim.hidden = NO;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat emphasis = self.frostEmphasis;
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
@@ -74,8 +63,8 @@
     [CATransaction setDisableActions:YES];
     // The alpha-one foundation completely blocks the scrolling page. Only
     // the decorative layers above it are translucent.
-    self.opaque = YES;
     self.backgroundColor = [UIColor colorWithWhite:middle alpha:1];
+    self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
     _surface.frame = self.bounds;
     _surface.colors = @[(id)[UIColor colorWithWhite:top alpha:1].CGColor,
                         (id)[UIColor colorWithWhite:middle alpha:1].CGColor,

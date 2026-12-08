@@ -144,10 +144,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
                                                selector: #selector(floatingTabBarChanged),
                                                name: Notification.Name("FloatingTabBar"),
                                                object: nil)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(liquidGlassChanged),
-                                               name: Notification.Name("LiquidGlassTabBar"),
-                                               object: nil)
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -929,7 +925,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             material = fresh
         }
         guard let material = material else { return }
-        material.flatSurface = !UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
         if material.superview !== host {
             host.insertSubview(material, at: 0)
         } else {
@@ -1286,23 +1281,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         self.view.layoutIfNeeded()
     }
 
-    @objc private func liquidGlassChanged() {
-        applyLiquidGlassSetting()
-    }
-
-    /// The floating bar's surface follows its own switch: the layered Liquid
-    /// Glass highlights when it is on, the flat single-colour surface otherwise.
-    private func applyLiquidGlassSetting() {
-        let enabled = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
-        if let container = floatingBackground, let blur = container.viewWithTag(1) as? SileoTabGlassView {
-            blur.flatSurface = !enabled
-        }
-        (selectionPill as? SileoTabGlassView)?.flatSurface = !enabled
-        if let material = objc_getAssociatedObject(popupBar, TabBarController.popupCapsuleMaterialKey) as? SileoTabGlassView {
-            material.flatSurface = !enabled
-        }
-    }
-
     // Icon image view of a tab button, ignoring badge views (items with badges nest their views differently)
     private func iconImageView(in view: UIView) -> UIImageView? {
         var best: UIImageView?
@@ -1580,7 +1558,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         self.tabBar.sendSubviewToBack(container)
         ensureSelectionPill(in: container, above: blur)
         positionSelectionPill(animated: false)
-        applyLiquidGlassSetting()
 
         // The system adds its own padding between items, so measure the real pitch
         // and correct itemWidth until five items evenly fill the capsule with a small side margin

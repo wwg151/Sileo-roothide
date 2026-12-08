@@ -13,8 +13,6 @@
 
 /// Glass-like highlights over an opaque base, following light/dark appearance.
 /// `frostEmphasis` (0…1) distinguishes the selection capsule from the bar.
-/// `flatSurface` draws a single-colour capsule; without it the layered
-/// highlights are the Liquid Glass surface.
 @interface SileoTabGlassView : UIView
 @property (nonatomic, assign) CGFloat frostEmphasis;
 @property (nonatomic, assign) BOOL flatSurface;
