@@ -144,6 +144,10 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
                                                selector: #selector(floatingTabBarChanged),
                                                name: Notification.Name("FloatingTabBar"),
                                                object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(liquidGlassChanged),
+                                               name: Notification.Name("LiquidGlassTabBar"),
+                                               object: nil)
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -925,6 +929,9 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             material = fresh
         }
         guard let material = material else { return }
+        // The queue capsule matches the bar's surface, glass included.
+        material.liquidGlass = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
+        material.captureExclusionView = bar
         if material.superview !== host {
             host.insertSubview(material, at: 0)
         } else {
@@ -1281,6 +1288,24 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         self.view.layoutIfNeeded()
     }
 
+    @objc private func liquidGlassChanged() {
+        applyLiquidGlassSetting()
+    }
+
+    /// The floating bar's surface follows its own switch: the sampled glass
+    /// when it is on, the opaque surface the bar has otherwise.
+    private func applyLiquidGlassSetting() {
+        let enabled = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
+        if let container = floatingBackground, let blur = container.viewWithTag(1) as? SileoTabGlassView {
+            blur.liquidGlass = enabled
+        }
+        (selectionPill as? SileoTabGlassView)?.liquidGlass = enabled
+        if let material = objc_getAssociatedObject(popupBar, TabBarController.popupCapsuleMaterialKey) as? SileoTabGlassView {
+            material.liquidGlass = enabled
+            material.captureExclusionView = popupBar
+        }
+    }
+
     // Icon image view of a tab button, ignoring badge views (items with badges nest their views differently)
     private func iconImageView(in view: UIView) -> UIImageView? {
         var best: UIImageView?
@@ -1327,6 +1352,7 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         guard selectionPill == nil else { return }
         let pill = SileoTabGlassView()
         pill.flatSurface = true
+        pill.captureExclusionView = tabBar
         // A little thicker than the bar, so the capsule still reads on top of
         // the frosted material instead of melting into it.
         pill.frostEmphasis = 1
@@ -1507,6 +1533,7 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             container.isUserInteractionEnabled = false
             let blur = SileoTabGlassView()
             blur.flatSurface = true
+            blur.captureExclusionView = tabBar
             blur.tag = 1
             blur.clipsToBounds = true
             blur.layer.cornerCurve = .continuous
@@ -1558,6 +1585,7 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         self.tabBar.sendSubviewToBack(container)
         ensureSelectionPill(in: container, above: blur)
         positionSelectionPill(animated: false)
+        applyLiquidGlassSetting()
 
         // The system adds its own padding between items, so measure the real pitch
         // and correct itemWidth until five items evenly fill the capsule with a small side margin

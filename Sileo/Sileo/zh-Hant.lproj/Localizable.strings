@@ -298,6 +298,7 @@
 "Package_View_Info" = "檢視套件資訊";
 "Package_Downloading" = "正在下載…";
 "Floating_Tab_Bar" = "懸浮底欄";
+"Liquid_Glass" = "液態玻璃";
 "Remove_Broken_Sources" = "移除損壞的來源";
 "Remove_Broken_Sources.Title" = "要移除損壞的來源嗎？";
 "Remove_Broken_Sources.Message" = "無法載入的來源將被移除。此動作無法復原。";

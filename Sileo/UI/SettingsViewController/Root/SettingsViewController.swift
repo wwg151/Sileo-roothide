@@ -99,7 +99,7 @@ extension SettingsViewController { // UITableViewDataSource
         case 1: // Themes
             return 5
         case 2:
-            return DepictionTranslation.supportedPlatform ? 14 : 13
+            return DepictionTranslation.supportedPlatform ? 15 : 14
         case 3: // About section
             return 5
         default:
@@ -222,10 +222,14 @@ extension SettingsViewController { // UITableViewDataSource
                 cell.fallback = false
                 cell.defaultKey = "FloatingTabBar"
             case 12:
+                cell.amyPogLabel.text = String(localizationKey: "Liquid_Glass")
+                cell.fallback = false
+                cell.defaultKey = "LiquidGlassTabBar"
+            case 13:
                 cell.amyPogLabel.text = String(localizationKey: "Auto_Save_Packages")
                 cell.fallback = false
                 cell.defaultKey = "AutoSavePackages"
-            case 13:
+            case 14:
                 cell.amyPogLabel.text = String(localizationKey: "Auto_Translate_Depictions")
                 cell.defaultKey = DepictionTranslation.settingKey
                 cell.onChange = { [weak self, weak cell] enabled in
