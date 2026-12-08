@@ -13,11 +13,9 @@
 
 /// Glass-like highlights over an opaque base, following light/dark appearance.
 /// `frostEmphasis` (0…1) distinguishes the selection capsule from the bar.
-/// With `liquidGlass`, the view instead draws a frosted sample of Sileo's own
-/// content underneath it; `captureExclusionView` is the bar hidden while that
-/// sample is taken.
+/// With `liquidGlass`, the system's own material is used instead, so the cap-
+/// sule takes its look from the content it floats over.
 @interface SileoTabGlassView : UIView
-@property (nonatomic, weak) UIView *captureExclusionView;
 @property (nonatomic, assign) CGFloat frostEmphasis;
 @property (nonatomic, assign) BOOL flatSurface;
 @property (nonatomic, assign) BOOL liquidGlass;

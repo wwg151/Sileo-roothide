@@ -930,8 +930,9 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         }
         guard let material = material else { return }
         // The queue capsule matches the bar's surface, glass included.
-        material.liquidGlass = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
-        material.captureExclusionView = bar
+        let liquid = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
+        material.tag = liquid ? GLASS_BLUR_TAG : 0
+        material.liquidGlass = liquid
         if material.superview !== host {
             host.insertSubview(material, at: 0)
         } else {
@@ -1296,13 +1297,17 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
     /// when it is on, the opaque surface the bar has otherwise.
     private func applyLiquidGlassSetting() {
         let enabled = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
-        if let container = floatingBackground, let blur = container.viewWithTag(1) as? SileoTabGlassView {
-            blur.liquidGlass = enabled
+        if let container = floatingBackground {
+            // The system material keeps its own filters only inside a glass-tagged
+            // capsule; the blur rebuilds its backdrop when the effect is set.
+            container.tag = enabled ? GLASS_BLUR_TAG : 0
+            if let blur = container.viewWithTag(1) as? SileoTabGlassView {
+                blur.liquidGlass = enabled
+            }
         }
-        (selectionPill as? SileoTabGlassView)?.liquidGlass = enabled
         if let material = objc_getAssociatedObject(popupBar, TabBarController.popupCapsuleMaterialKey) as? SileoTabGlassView {
+            material.tag = enabled ? GLASS_BLUR_TAG : 0
             material.liquidGlass = enabled
-            material.captureExclusionView = popupBar
         }
     }
 
@@ -1352,7 +1357,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         guard selectionPill == nil else { return }
         let pill = SileoTabGlassView()
         pill.flatSurface = true
-        pill.captureExclusionView = tabBar
         // A little thicker than the bar, so the capsule still reads on top of
         // the frosted material instead of melting into it.
         pill.frostEmphasis = 1
@@ -1533,7 +1537,6 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             container.isUserInteractionEnabled = false
             let blur = SileoTabGlassView()
             blur.flatSurface = true
-            blur.captureExclusionView = tabBar
             blur.tag = 1
             blur.clipsToBounds = true
             blur.layer.cornerCurve = .continuous
