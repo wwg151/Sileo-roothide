@@ -929,10 +929,7 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
             material = fresh
         }
         guard let material = material else { return }
-        // The queue capsule matches the bar's surface, glass included.
-        let liquid = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
-        material.tag = liquid ? GLASS_BLUR_TAG : 0
-        material.liquidGlass = liquid
+        material.flatSurface = !UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
         if material.superview !== host {
             host.insertSubview(material, at: 0)
         } else {
@@ -1293,21 +1290,16 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate, LNPopupP
         applyLiquidGlassSetting()
     }
 
-    /// The floating bar's surface follows its own switch: the sampled glass
-    /// when it is on, the opaque surface the bar has otherwise.
+    /// The floating bar's surface follows its own switch: the layered Liquid
+    /// Glass highlights when it is on, the flat single-colour surface otherwise.
     private func applyLiquidGlassSetting() {
         let enabled = UserDefaults.standard.bool(forKey: "LiquidGlassTabBar", fallback: false)
-        if let container = floatingBackground {
-            // The system material keeps its own filters only inside a glass-tagged
-            // capsule; the blur rebuilds its backdrop when the effect is set.
-            container.tag = enabled ? GLASS_BLUR_TAG : 0
-            if let blur = container.viewWithTag(1) as? SileoTabGlassView {
-                blur.liquidGlass = enabled
-            }
+        if let container = floatingBackground, let blur = container.viewWithTag(1) as? SileoTabGlassView {
+            blur.flatSurface = !enabled
         }
+        (selectionPill as? SileoTabGlassView)?.flatSurface = !enabled
         if let material = objc_getAssociatedObject(popupBar, TabBarController.popupCapsuleMaterialKey) as? SileoTabGlassView {
-            material.tag = enabled ? GLASS_BLUR_TAG : 0
-            material.liquidGlass = enabled
+            material.flatSurface = !enabled
         }
     }
 

@@ -1,5 +1,6 @@
-// The floating bar's surface: the system's own material while Liquid Glass is
-// on, the app's opaque surface with its highlights otherwise.
+// The floating bar's surface: while Liquid Glass is on the view steps out of
+// the way so the system material behind the tab bar can show the page, and
+// otherwise it draws the app's opaque surface with its highlights.
 #import <QuartzCore/QuartzCore.h>
 
 @implementation SileoTabGlassView {
@@ -8,7 +9,6 @@
     CAGradientLayer *_lowerGlow;
     CAGradientLayer *_rim;
     CAShapeLayer *_rimMask;
-    UIVisualEffectView *_glass;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -16,12 +16,6 @@
     self.userInteractionEnabled = NO;
     self.clipsToBounds = YES;
     self.opaque = YES;
-    _glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-    _glass.userInteractionEnabled = NO;
-    _glass.clipsToBounds = YES;
-    _glass.contentView.backgroundColor = UIColor.clearColor;
-    _glass.hidden = YES;
-    [self addSubview:_glass];
     _surface = [CAGradientLayer layer];
     _surface.startPoint = CGPointMake(0.5, 0);
     _surface.endPoint = CGPointMake(0.5, 1);
@@ -49,33 +43,15 @@
     return self;
 }
 
-- (void)setLiquidGlass:(BOOL)liquidGlass {
-    if (_liquidGlass == liquidGlass) return;
-    _liquidGlass = liquidGlass;
-    if (liquidGlass) {
-        // The material builds its backdrop when the effect is set, so give it
-        // the effect again once the capsule it sits in carries the glass tag.
-        UIVisualEffect *effect = _glass.effect;
-        _glass.effect = nil;
-        _glass.effect = effect;
-    }
-    [self setNeedsLayout];
-}
-
 - (void)setFrostEmphasis:(CGFloat)frostEmphasis {
     _frostEmphasis = MIN(1, MAX(0, frostEmphasis));
     [self setNeedsLayout];
 }
 
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (self.liquidGlass) {
-        // A new window builds a fresh backdrop: give it the effect once more
-        // now that the capsule carrying the glass tag is in place.
-        UIVisualEffect *effect = _glass.effect;
-        _glass.effect = nil;
-        _glass.effect = effect;
-    }
+- (void)setFlatSurface:(BOOL)flatSurface {
+    if (_flatSurface == flatSurface) return;
+    _flatSurface = flatSurface;
+    [self setNeedsLayout];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -86,19 +62,6 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
-    if (self.liquidGlass) {
-        self.opaque = NO;
-        self.backgroundColor = UIColor.clearColor;
-        _glass.hidden = NO;
-        _glass.frame = self.bounds;
-        _glass.layer.cornerRadius = self.layer.cornerRadius;
-        _surface.hidden = YES;
-        _sheen.hidden = YES;
-        _lowerGlow.hidden = YES;
-        _rim.hidden = YES;
-        return;
-    }
-    _glass.hidden = YES;
     _surface.hidden = NO;
     _rim.hidden = NO;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
